@@ -6,7 +6,7 @@
    проверяет 50 сценарных шагов (в обычном режиме).
 
    Запуск (зависимости не входят в репозиторий — стенд dev-инструмент):
-     npm i --no-save jsdom leaflet@1.9.4 chart.js@4.4.1
+     npm i --no-save jsdom@26.1.0
      npm run smoke
      SMOKE_OFFLINE=1 npm run smoke                      # сеть падает
      SMOKE_NARROW=1 SMOKE_MOTION=reduce npm run smoke   # узкий экран + меньше движения
@@ -18,22 +18,7 @@ import { createRequire } from 'node:module';
 
 const require_ = createRequire(import.meta.url);
 const ROOT = path.resolve(import.meta.dirname, '..');
-const resolve = (spec) => {
-  try { return require_.resolve(spec); }
-  catch {
-    console.error('Нет модуля ' + spec + '. Нужно: npm i --no-save jsdom leaflet chart.js');
-    process.exit(2);
-  }
-};
-/* всё через createRequire: тогда работают и ./node_modules, и NODE_PATH */
 const { JSDOM, VirtualConsole } = require_('jsdom');
-const LEAFLET = path.resolve(resolve('leaflet/dist/leaflet.js'), '..');
-/* у chart.js поле exports не отдаёт ./dist/* — идём от корня пакета */
-const CHART_UMD = path.join(path.resolve(resolve('chart.js'), '../..'), 'dist', 'chart.umd.js');
-if (!fs.existsSync(CHART_UMD)){
-  console.error('Не найден ' + CHART_UMD + ' — версия chart.js должна совпадать с CDN в index.html (4.4.x)');
-  process.exit(2);
-}
 
 const OFFLINE = process.env.SMOKE_OFFLINE === '1';
 const NARROW = process.env.SMOKE_NARROW === '1';
@@ -64,11 +49,7 @@ vc.on('warn', (...a) => warns.push(a.join(' ')));
 process.on('uncaughtException', e => { console.log('!! ошибка стенда:', brief(e)); errors.push('uncaught: ' + brief(e)); });
 process.on('unhandledRejection', e => { console.log('!! ошибка стенда (rejection):', brief(e)); errors.push('rejection: ' + brief(e)); });
 
-let html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-html = html
-  .replace('https://unpkg.com/leaflet@1.9.4/dist/leaflet.css', 'file://' + path.join(LEAFLET, 'leaflet.css'))
-  .replace('https://unpkg.com/leaflet@1.9.4/dist/leaflet.js', 'file://' + path.join(LEAFLET, 'leaflet.js'))
-  .replace('https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js', 'file://' + CHART_UMD);
+const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 
 /* широты — как в HPPS (krav, andr, pero, igla, rokk, alak): моковый ответ
    Open-Meteo обязан «походить» на станцию, иначе проверка съедет вместе с

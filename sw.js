@@ -10,62 +10,75 @@ const SHELL = [
   './version.js',
   './model.js',
   './app.js',
+  './period-cache.js',
   './reservoirs-data.js',
   './rivers-data.js',
   './terrain-data.js',
   './climate-data.js',
   './manifest.webmanifest',
   './icons/icon.svg',
-  'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js',
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './vendor/leaflet/leaflet.css',
+  './vendor/leaflet/leaflet.js',
+  './vendor/leaflet/images/layers.png',
+  './vendor/leaflet/images/layers-2x.png',
+  './vendor/leaflet/images/marker-icon.png',
+  './vendor/leaflet/images/marker-icon-2x.png',
+  './vendor/leaflet/images/marker-shadow.png',
+  './vendor/chart.js/chart.umd.js'
 ];
+const SCOPE = self.registration.scope;
+const SHELL_URLS = new Set(SHELL.map(path => new URL(path, SCOPE).href));
+const OFFLINE_PAGE = new URL('./index.html', SCOPE).href;
 
 self.addEventListener('install', e => {
-  e.waitUntil(
-    caches.open(CACHE)
-      .then(c => Promise.allSettled(SHELL.map(u => c.add(u))))   // один сбойный файл не валит установку
-      .then(() => self.skipWaiting())
-  );
+  // Активируем новую версию только после загрузки всей оболочки.
+  e.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys
+        .filter(key => key.startsWith('ges-shell-') && key !== CACHE)
+        .map(key => caches.delete(key))))
       .then(() => self.clients.claim())
   );
 });
 
-/* Что всегда идёт из сети: внешние API (свои TTL и свой кэш в localStorage)
-   и тайлы. Всё остальное — сеть с фолбэком в кэш оболочки. */
-const NETWORK_ONLY = /(open-meteo\.com|overpass|private\.coffee|kumi\.systems|arcgisonline|tile\.openstreetmap|opentopomap)/;
-
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
-  if (NETWORK_ONLY.test(url.hostname)) return;
+  const isShell = SHELL_URLS.has(url.href);
+  const isNavigation = e.request.mode === 'navigate' && url.href.startsWith(SCOPE);
+  if (!isShell && !isNavigation) return;
 
-  // NETWORK-FIRST: всегда свежая версия файлов, кэш — только офлайн-фолбэк.
-  // (Раньше была стратегия cache-first — из-за неё после замены файлов
-  //  сайт продолжал показывать старую версию.)
-  e.respondWith(
-    fetch(e.request).then(res => {
-      /* кэшируем только то, что реально лежит в оболочке: иначе в Cache
-         оседали случайные запросы (404-ы, /favicon.ico, devtools-пути) */
-      const wanted = SHELL.some(u => u === './' || url.pathname.endsWith(u.replace(/^\.\//, '/')));
-      if (res && res.status === 200 && (url.origin === self.location.origin || wanted)){
-        const clone = res.clone();
-        caches.open(CACHE).then(c => c.put(e.request, clone));
+  // Свежие файлы берём с сервера, при потере сети открываем оболочку из кэша.
+  e.respondWith((async () => {
+    let response;
+    try {
+      response = await fetch(e.request);
+    } catch {
+      const cache = await caches.open(CACHE);
+      const cached = await cache.match(e.request);
+      if (cached) return cached;
+      if (isNavigation && url.href !== OFFLINE_PAGE && await cache.match(OFFLINE_PAGE)) {
+        // Относительные ссылки оболочки должны разрешаться от index.html.
+        return Response.redirect(OFFLINE_PAGE);
       }
-      return res;
-    }).catch(() => caches.match(e.request).then(hit => {
-      if (hit) return hit;
-      /* офлайн и файла нет в кэше — отдаём index.html, чтобы PWA
-         открывался на любой точке (в т.ч. после смены версии) */
-      return url.mode === 'navigate' ? caches.match('./index.html') : Response.error();
-    }))
-  );
+      return Response.error();
+    }
+
+    if (isShell && response.status === 200) {
+      // Ошибка записи в кэш не должна мешать открыть доступный онлайн файл.
+      try {
+        const cache = await caches.open(CACHE);
+        await cache.put(e.request, response.clone());
+      } catch {}
+    }
+    return response;
+  })());
 });
 
 /* Страница просит сообщить о новой версии — перепроверяем SW по возврату

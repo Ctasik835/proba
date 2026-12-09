@@ -192,7 +192,12 @@ test('sw.js: кэш-лист покрывает оболочку, версия �
   const block = sw.slice(sw.indexOf('const SHELL = ['), sw.indexOf('];', sw.indexOf('const SHELL = [')));
   const shell = [...block.matchAll(/'([^']+)'/g)].map(m => m[1]);
   assert.ok(shell.length >= 10, 'не разобрали SHELL в sw.js');
-  const local = shell.filter(u => /^https?:/.test(u) === false);
+  assert.ok(shell.every(url => url.startsWith('./')), 'офлайн-оболочка должна быть локальной');
+  const local = shell;
+  const assets = [...html.matchAll(/<(?:script|link)\b[^>]*\b(?:src|href)="([^"]+)"/g)];
+  for (const [, asset] of assets){
+    assert.ok(local.includes('./' + asset), `${asset} отсутствует в офлайн-оболочке`);
+  }
   assert.ok(local.includes('./model.js'), 'model.js не в кэше оболочки — офлайн сломается');
   assert.ok(local.includes('./version.js'), 'version.js не в кэше — importScripts в sw упадёт офлайн');
   assert.ok(local.includes('./app.js') && local.includes('./index.html'));
