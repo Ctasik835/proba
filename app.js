@@ -146,9 +146,9 @@ function clear(coll){ if (coll) coll.clearLayers(); }
 function panelInsets(){
   const sz = map.getSize();
   const rect = el => (el && getComputedStyle(el).display !== 'none') ? el.getBoundingClientRect() : null;
-  const sb = rect($('sidebar'));
+  const leftPanels = [$('sidebar'), $('detailsPanel')].map(rect).filter(Boolean);
   const cp = $('chartPanel').classList.contains('show') ? rect($('chartPanel')) : null;
-  const left = sb ? Math.min(sz.x * 0.45, sb.right + 10) : 12;
+  const left = NARROW() ? 12 : Math.min(sz.x * 0.45, Math.max(12, ...leftPanels.map(box => box.right + 10)));
   const right = cp ? Math.min(sz.x * 0.55, sz.x - cp.left + 10) : 12;
   return { left, right };
 }
@@ -214,11 +214,11 @@ function visWidths(w, floor){
    оправданное, но на крупном плане (z≥15, ~1 м/пикс) оно превращало ручеёк
    в 200-метровый прямоугольник через поля: волна «рисовалась не по реке».
    Теперь пол = ~3 пикселя текущего зума, но не больше visMinW станции. */
-function visFloor(h){
-  const cap = h.visMinW || 500;
-  const z = (map && map.getZoom) ? map.getZoom() : 12;
+function visFloor(h, pixels = 3){
+  const cap = (h.visMinW || 500) * pixels / 3;
+  const z = map.getZoom();
   const mPerPx = 156543.03392 * Math.abs(Math.cos(((h.lat || 60) * Math.PI) / 180)) / Math.pow(2, z);
-  return Math.min(cap, Math.max(6, 3 * mPerPx));
+  return Math.min(cap, Math.max(6, pixels * mPerPx));
 }
 
 /* ============================================================
@@ -1758,8 +1758,13 @@ async function startDamBreak(){
     /* Зона затопления = размах затопленной ширины за весь расчёт
        (обрезаем по реально достигнутому фронту — без «нитки» до конца курса) */
     let maxK = sim.N;
-    while (maxK > 1 && sim.maxW[maxK] < 1) maxK--;
-    maxK = Math.max(maxK, 2);
+    while (maxK > 0 && sim.maxW[maxK] < 1) maxK--;
+    if (maxK === 0){
+      const banner = $('alertBanner');
+      banner.textContent = 'ПРОРЫВ · модель не показала распространения за створ плотины';
+      banner.classList.add('show');
+      return;
+    }
     /* Переносим максимальные ширины с расчётной сетки на исходное русло
        по дуговой координате, чтобы контур сохранял излучины. */
     function bandOnCourse(widthsCell, uptoCell){
@@ -1767,8 +1772,8 @@ async function startDamBreak(){
       let m = 1;
       while (m < course.length && sim.cum[m] <= sEnd) m++;
       const pts = course.slice(0, m), cum = sim.cum.slice(0, m);
-      if (m < course.length && sim.line[uptoCell]){ pts.push(sim.line[uptoCell]); cum.push(sEnd); }
-      return { pts, w: visWidths(widthsAlong(cum, widthsCell, sim.ds), visFloor(h)) };
+      if (cum[cum.length - 1] < sEnd){ pts.push(sim.line[uptoCell]); cum.push(sEnd); }
+      return { pts, w: visWidths(widthsAlong(cum, widthsCell, sim.ds), visFloor(h, 12)) };
     }
     const footPoints = () => {
       const band = bandOnCourse(sim.maxW, maxK);
@@ -1776,8 +1781,9 @@ async function startDamBreak(){
     };
 
     const points = footPoints();
-    const footPoly = showFloodZone(h, course, points, courseLength(sim.line.slice(0, maxK + 1)),
+    const footPoly = showFloodZone(h, course, points, Math.min(sim.L, maxK * sim.ds),
       `Расчёт: ${fmtNum(sim.simT/3600,1)} ч · ${sim.physInfo}`, gen);
+    animateFloodFront(course, sim.cum, sim.frames, sim.ds, gen);
     if (footPoly) S.damBreak.redrawBand = () => footPoly.setLatLngs(footPoints());
     return;
   }
@@ -1786,13 +1792,44 @@ async function startDamBreak(){
   if (footprint){
     showFloodZone(h, course, footprint.pts, courseLength(course),
       'Приближённая оценка без профиля высот', gen);
+    const distances = [0];
+    for (let i = 1; i < course.length; i++){
+      distances.push(distances[i - 1] + haversineM(...course[i - 1], ...course[i]));
+    }
+    const distance = distances[distances.length - 1];
+    animateFloodFront(course, distances, [{t:0, front:0}, {t:1, front:distance}], 1, gen, 12000);
   }
+}
+
+function animateFloodFront(course, distances, frames, stepMeters, gen, duration = 18000){
+  const marker = L.circleMarker(course[0], {
+    radius:6, color:'#fff', weight:2, fillColor:'#ba2b36', fillOpacity:1, interactive:false
+  }).addTo(layerFlood);
+  let frame = 0, segment = 1, furthest = 0;
+  const start = performance.now();
+  const endTime = frames[frames.length - 1].t;
+  function tick(now){
+    if (S.damBreakGen !== gen) return;
+    const progress = REDUCED_MOTION ? 1 : Math.min(1, (now - start) / duration);
+    const time = progress * endTime;
+    while (frame + 1 < frames.length && frames[frame + 1].t <= time) frame++;
+    const current = frames[frame], next = frames[frame + 1];
+    const blend = next ? Math.max(0, (time - current.t) / (next.t - current.t)) : 0;
+    const distance = furthest = Math.max(furthest, stepMeters * (current.front + blend * ((next?.front ?? current.front) - current.front)));
+    while (segment < course.length - 1 && distances[segment] < distance) segment++;
+    const span = distances[segment] - distances[segment - 1];
+    const offset = span ? Math.max(0, Math.min(1, (distance - distances[segment - 1]) / span)) : 0;
+    const from = course[segment - 1], to = course[segment];
+    marker.setLatLng([from[0] + offset * (to[0] - from[0]), from[1] + offset * (to[1] - from[1])]);
+    if (progress < 1) requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
 }
 
 function showFloodZone(h, course, points, length, info, gen){
   const polygon = polyAdd(layerFloodZone, points, {
-    color:'#ff9400', weight:2, opacity:0.95, dash:true,
-    fill:'#ffa726', fillOpacity:0.48
+    color:'#ff9400', weight:1.5, opacity:0.9,
+    fill:'#ff9f31', fillOpacity:0.58
   });
   S.damBreak = { id:h.id };
   if (polygon){
@@ -1804,7 +1841,7 @@ function showFloodZone(h, course, points, length, info, gen){
   }
 
   const reach = fmtNum(length/1000,1);
-  $('alertBanner').textContent = `ПРОРЫВ · расчётная зона затопления · ${reach} км вниз по руслу`;
+  $('alertBanner').textContent = `ПРОРЫВ · схематичная зона затопления · ${reach} км вниз по руслу`;
   $('alertBanner').classList.add('show');
   recompute(); render();
   $('details').innerHTML = detailsHTML(h);
@@ -1812,8 +1849,8 @@ function showFloodZone(h, course, points, length, info, gen){
     if (S.damBreakGen !== gen) return;
     S.damBreakPop = openPopAt([h.lat, h.lon],
       `<b style="color:#ff5a5a">💥 ПЛОТИНА РАЗРУШЕНА</b><br>
-        Зона затопления: <b>${reach} км</b> вниз по руслу<br>
-        <span style="color:#8ba0b6;font-size:10px">${info}</span>`,
+        Схематичная зона затопления: <b>${reach} км</b> вниз по руслу<br>
+        <span style="color:#8ba0b6;font-size:10px">${info}<br>На обзорном масштабе заливка расширена для читаемости.</span>`,
       { maxWidth:300 }, popSideForFlow(h, course));
   }, 500);
   return polygon;
@@ -1981,36 +2018,20 @@ function buildUI(){
   $('slider').onchange = () => scheduleCard(true);
   $('playBtn').onclick = togglePlay;
 
-  /* Панели на узких экранах складываются в выдвижные — иначе на телефоне
-     нечем выбирать станцию и не видно графиков (раньше display:none). */
-  const toggles = [
-    ['panelToggle', 'sidebar'],
-    ['chartToggle', 'chartPanel']
-  ];
-  toggles.forEach(([btnId, panelId]) => {
-    const btn = $(btnId);
-    if (!btn) return;
-    btn.onclick = () => {
-      /* у графиков своё состояние (show + remember), не просто .open */
-      if (panelId === 'chartPanel'){ setChartsVisible(!chartsVisible()); return; }
-      const panel = $(panelId);
-      const open = panel.classList.toggle('open');
-      btn.classList.toggle('on', open);
-      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    };
-  });
-  const hideBtn = $('chartHideBtn'), showBtn = $('chartShowBtn');
-  if (hideBtn) hideBtn.onclick = () => setChartsVisible(false);
-  if (showBtn) showBtn.onclick = () => setChartsVisible(true);
-  /* Esc закрывает по одному слою: сначала графики, затем ящик со станциями */
+  for (const [id, toggle] of STATION_PANELS){
+    $(toggle).onclick = () => setStationPanel(id, !stationPanelVisible(id));
+    $(id === 'sidebar' ? 'sidebarHideBtn' : 'detailsHideBtn').onclick = () => setStationPanel(id, false);
+    $(id === 'sidebar' ? 'sidebarShowBtn' : 'detailsShowBtn').onclick = () => setStationPanel(id, true);
+    setStationPanel(id, !NARROW() && stationPanelWanted(id), false);
+  }
+  $('chartToggle').onclick = () => setChartsVisible(!chartsVisible());
+  $('chartHideBtn').onclick = () => setChartsVisible(false);
+  $('chartShowBtn').onclick = () => setChartsVisible(true);
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
     if (chartsVisible()){ setChartsVisible(false); return; }
-    const side = $('sidebar');
-    if (side && side.classList.contains('open')){
-      side.classList.remove('open');
-      const b = $('panelToggle');
-      if (b){ b.classList.remove('on'); b.setAttribute('aria-expanded','false'); }
+    for (const [id] of [...STATION_PANELS].reverse()){
+      if (stationPanelVisible(id)){ setStationPanel(id, false); return; }
     }
   });
   /* намерение из прошлой сессии: «я графики не просил» */
@@ -2283,7 +2304,7 @@ async function selectHPP(id, fromList){
   $('details').innerHTML = detailsHTML(h);
   /* панель не показываем «вслепую»: если пользователь её скрыл, остаётся
      скрытой; если открыта — перерисовать под новую станцию */
-  if (chartsWanted() || chartsVisible()) setChartsVisible(true, {remember:false});
+  if (!NARROW() && (chartsWanted() || chartsVisible())) setChartsVisible(true, {remember:false});
   $('chartTitle').textContent = h.name;
   $('chartSub').textContent = `р. ${h.river}`;
 
@@ -2598,6 +2619,11 @@ function setChartsVisible(on, opts){
   if (!panel) return;
   on = !!on;
   const from = document.activeElement;
+  if (on && NARROW()){
+    for (const [id] of STATION_PANELS){
+      if (stationPanelVisible(id)) setStationPanel(id, false, false);
+    }
+  }
   panel.classList.toggle('show', on);
   panel.classList.toggle('open', on && NARROW());   // на узком — та же шухляда
   const tog = $('chartToggle');
@@ -2623,9 +2649,42 @@ function setChartsVisible(on, opts){
   }
 }
 
+const STATION_PANELS = [['sidebar', 'panelToggle'], ['detailsPanel', 'detailsToggle']];
+function stationPanelWanted(id){
+  try { return localStorage.getItem('ges_panel_' + id) !== '0'; } catch { return true; }
+}
+function stationPanelVisible(id){
+  const panel = $(id);
+  return !panel.hidden && (!NARROW() || panel.classList.contains('open'));
+}
+function setStationPanel(id, on, remember = true){
+  const panel = $(id);
+  const [, toggleId] = STATION_PANELS.find(([panelId]) => panelId === id);
+  const toggle = $(toggleId);
+  const show = $(id === 'sidebar' ? 'sidebarShowBtn' : 'detailsShowBtn');
+  const hide = $(id === 'sidebar' ? 'sidebarHideBtn' : 'detailsHideBtn');
+  const active = document.activeElement;
+  if (on && NARROW()){
+    const [other] = STATION_PANELS.find(([panelId]) => panelId !== id);
+    if (stationPanelVisible(other)) setStationPanel(other, false, false);
+    if (chartsVisible()) setChartsVisible(false, {remember:false});
+  }
+  panel.hidden = !on;
+  panel.classList.toggle('open', on);
+  show.hidden = on;
+  toggle.classList.toggle('on', on);
+  toggle.setAttribute('aria-expanded', String(on));
+  show.setAttribute('aria-expanded', String(on));
+  if (!on && panel.contains(active)) (NARROW() ? toggle : show).focus();
+  if (on && active === show) hide.focus();
+  if (remember){
+    try { localStorage.setItem('ges_panel_' + id, on ? '1' : '0'); } catch {}
+  }
+}
+
 const LAYOUT_KEY = 'ges_layout_v1';
 /* окна, помнящие своё место; statusBar — только позицию (см. moveOnly) */
-const WINDOWS = ['sidebar', 'chartPanel', 'statusBar'];
+const WINDOWS = ['sidebar', 'detailsPanel', 'chartPanel', 'statusBar'];
 const NARROW = () => window.matchMedia && window.matchMedia('(max-width:900px)').matches;
 
 function saveLayout(id, box){
@@ -2786,10 +2845,9 @@ function restoreWindows(){
   WINDOWS.forEach(id => {
     const el = $(id);
     if (!el) return;
-    el.querySelectorAll('.resizer').forEach(r => r.remove());
     if (NARROW()){
       el.style.position = ''; el.style.left = ''; el.style.top = '';
-      el.style.width = ''; el.style.height = '';
+      el.style.width = ''; el.style.height = ''; el.style.right = ''; el.style.bottom = '';
       return;
     }
     const box = saved[id];
@@ -2800,19 +2858,29 @@ function restoreWindows(){
 function makeWindowsDraggable(){
   restoreWindows();
   makeDraggable('sidebar', '.drag-handle');
-  makeResizable('sidebar', 240, 240);
+  makeResizable('sidebar', 240, 180);
+  makeDraggable('detailsPanel', '.drag-handle');
+  makeResizable('detailsPanel', 240, 150);
   makeDraggable('chartPanel', '.drag-handle');
   makeResizable('chartPanel', 280, 180);
   /* статус-окно: двигаем, но не ресайзим (moveOnly) — размер у него по тексту */
   makeDraggable('statusBar', null, { moveOnly:true });
   /* смена размера окна / поворот телефона — пересобрать раскладку */
-  let t = 0;
+  let t = 0, narrow = NARROW();
   /* масштаб поменялся — лента прорыва пересчитывается (её пол видимости
-     привязан к зуму); без этого пунктир зоны остаётся «с того» масштаба */
+     привязан к зуму); без этого контур зоны остаётся «с того» масштаба */
   map.on('zoomend', () => { if (S.damBreak && S.damBreak.redrawBand) S.damBreak.redrawBand(); });
   window.addEventListener('resize', () => {
     clearTimeout(t);
-    t = setTimeout(() => { restoreWindows(); map.invalidateSize(); }, 180);
+    t = setTimeout(() => {
+      if (narrow !== NARROW()){
+        narrow = NARROW();
+        for (const [id] of STATION_PANELS) setStationPanel(id, !narrow && stationPanelWanted(id), false);
+        setChartsVisible(!narrow && !!S.selected && chartsWanted(), {remember:false});
+      }
+      restoreWindows();
+      map.invalidateSize();
+    }, 180);
   });
 }
 
@@ -2823,10 +2891,9 @@ function bindGlobalHandlers(){
   document.addEventListener('click', e => {
     const btn = e.target.closest && e.target.closest('.popMore');
     if (!btn) return;
-    const box = $('details');
-    box.scrollIntoView({ behavior: REDUCED_MOTION ? 'auto' : 'smooth', block:'nearest' });
-    const item = hppRow(btn.dataset.id);
-    if (item) item.focus();
+    setStationPanel('detailsPanel', true);
+    if (!NARROW()) setChartsVisible(true);
+    $('detailsHideBtn').focus();
   });
 
   /* Пробел — плей/пауза, если фокус не в поле ввода; Esc уже закрыт в buildUI */

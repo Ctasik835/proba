@@ -35,11 +35,12 @@
 <!-- переключатели панелей для узких экранов -->
 <div id="mobileBar">
   <button id="panelToggle" type="button" aria-expanded="false" aria-controls="sidebar">☰ Станции</button>
+  <button id="detailsToggle" type="button" aria-expanded="false" aria-controls="detailsPanel">Паспорт</button>
   <button id="chartToggle" type="button" aria-expanded="false" aria-controls="chartPanel">📈 График</button>
 </div>
 
 <aside id="sidebar">
-  <header class="drag-handle">Сценарии</header>
+  <header class="drag-handle station-panel-head">Выбор ГЭС <button class="panel-close" id="sidebarHideBtn" type="button" aria-label="Скрыть список ГЭС">×</button></header>
   <div id="scenarios" role="group" aria-label="Сценарии">
     <button class="scenBtn active" type="button" data-scen="normal" aria-pressed="true">📊 Норма</button>
     <button class="scenBtn" type="button" data-scen="flood" aria-pressed="false">🌊 Паводок</button>
@@ -51,11 +52,17 @@
   <header style="border-top:1px solid var(--line)">ГЭС <span id="hppCount"></span></header>
   <div id="hppList" role="group" aria-label="Список ГЭС"></div>
   <div id="legend" aria-hidden="true"></div>
+</aside>
+<button id="sidebarShowBtn" class="station-panel-show" type="button" aria-controls="sidebar" aria-expanded="false" hidden>Список ГЭС</button>
+
+<aside id="detailsPanel" aria-label="Характеристики ГЭС" hidden>
+  <header class="drag-handle station-panel-head">Характеристики ГЭС <button class="panel-close" id="detailsHideBtn" type="button" aria-label="Скрыть характеристики ГЭС">×</button></header>
   <div id="details">
     <h3>Выберите ГЭС</h3>
     <p style="color:var(--dim);margin:0">Клик по маркеру или списку — детали и график.</p>
   </div>
 </aside>
+<button id="detailsShowBtn" class="station-panel-show" type="button" aria-controls="detailsPanel" aria-expanded="false" hidden>Характеристики ГЭС</button>
 
 <div id="timeline">
   <button id="playBtn" type="button" aria-label="Имитировать время" aria-pressed="false">▶</button>

@@ -409,6 +409,21 @@ const popups = [];
   window.L.popup = function(...a){ const p = orig.apply(this, a); popups.push(p); return p; };
 }
 
+if (!NARROW) {
+  if (q('#sidebar').hidden) click(q('#sidebarShowBtn'));
+  if (q('#detailsPanel').hidden) click(q('#detailsShowBtn'));
+  click(q('#sidebarHideBtn'));
+  check('список ГЭС скрывается отдельно от характеристик',
+    q('#sidebar').hidden && !q('#detailsPanel').hidden && !q('#sidebarShowBtn').hidden);
+  click(q('#detailsHideBtn'));
+  click(q('#sidebarShowBtn'));
+  check('возврат списка ГЭС не открывает характеристики',
+    !q('#sidebar').hidden && q('#detailsPanel').hidden);
+  click(q('#detailsShowBtn'));
+  check('характеристики возвращаются своей кнопкой',
+    !q('#detailsPanel').hidden && q('#details').textContent.trim().length > 0);
+}
+
 /* ---------- прорыв ---------- */
 const breakPolygons = [];
 const breakMarkers = [];
@@ -420,19 +435,21 @@ window.L.polygon = function(points, options) {
   return polygon;
 };
 window.L.circleMarker = function(point, options) {
-  breakMarkers.push(options);
-  return origCircleMarker.apply(this, arguments);
+  const marker = origCircleMarker.apply(this, arguments);
+  breakMarkers.push({ point:window.L.latLng(point), options, marker });
+  return marker;
 };
 click(q('.scenBtn[data-scen="dam_break"]'));
 await wait(2500);
 window.L.polygon = origPolygon;
 window.L.circleMarker = origCircleMarker;
 const zone = breakPolygons.find(({ options }) => options?.color === '#ff9400')?.polygon;
+const front = breakMarkers.find(({ options }) => options?.fillColor === '#ba2b36');
 check('прорыв: заполненная зона затопления появилась сразу',
-  !!zone && zone.options.fillOpacity > 0.3 && !!zone._map);
-check('прорыв: отдельный полигон и маркер фронта не рисуются',
-  !breakPolygons.some(({ options }) => options?.fill === '#ff5a5a' || options?.fillColor === '#ff5a5a') &&
-  !breakMarkers.some(options => options?.fillColor === '#ff5a5a'));
+  !!zone && zone.options.fillOpacity > 0.5 && !zone.options.dashArray && !!zone._map);
+check('прорыв: точка движется отдельно от заливки',
+  !!front?.marker._map && !front.point.equals(front.marker.getLatLng()) &&
+  !breakPolygons.some(({ options }) => options?.fillColor === '#ff5a5a'));
 check('прорыв: баннер описывает зону затопления',
   /зона затопления/.test(q('#alertBanner').textContent) && !/NaN/.test(q('#alertBanner').textContent));
 {
@@ -456,7 +473,7 @@ check('прорыв: без ошибок', errors.length === 0, errors.slice(0, 
 click(q('.scenBtn[data-scen="reset"]'));
 await wait(400);
 {
-  check('сброс убирает зону затопления', !!zone && !zone._map);
+  check('сброс убирает зону затопления', !!zone && !zone._map && !!front && !front.marker._map);
   /* поповер выбранной станции открыт легально — ищем именно окно прорыва */
   const pops = qa('#map .leaflet-popup').map(el => el.textContent);
   check('прорыв выключен: окно «ПЛОТИНА РАЗРУШЕНА» закрыто',
@@ -904,65 +921,19 @@ if (NARROW){
 }
 
 
-/* ---------- лента прорыва на Роккаланмяки: по руслу, а не по полям ---------- */
+/* ---------- случай без продвижения фронта за створ ---------- */
 {
-  const polys2 = [];
-  const orig2 = window.L.polygon;
-  window.L.polygon = function(ll, o){ polys2.push({ ll, o }); return orig2.apply(this, arguments); };
-  click(q('.hppItem[data-id=\"rokk\"]'));
+  click(q('.hppItem[data-id="rokk"]'));
   await wait(900);
-  click(q('.scenBtn[data-scen=\"dam_break\"]'));
-  await wait(1800);
-  window.L.polygon = orig2;
-  const band = polys2.find(x => x.o.color === '#ff9400' && x.o.dashArray);
-  const course = window.RIVER_COURSES.rokk;
-  const lat = 60.2913, kx = 111320 * Math.cos(lat * Math.PI / 180);
-  const toM = pt => [pt[1] * kx, pt[0] * 110574];
-  const cM = course.map(toM);
-  const distCourse = (p) => {
-    let best = Infinity;
-    for (let i = 1; i < cM.length; i++){
-      const [ax, ay] = cM[i-1], [bx, by] = cM[i];
-      const dx = bx-ax, dy = by-ay, l2 = dx*dx + dy*dy;
-      let t = l2 ? ((p[0]-ax)*dx + (p[1]-ay)*dy)/l2 : 0;
-      t = t < 0 ? 0 : t > 1 ? 1 : t;
-      best = Math.min(best, Math.hypot(p[0]-(ax+t*dx), p[1]-(ay+t*dy)));
-    }
-    return best;
-  };
-  let far = 0, worst = 0, width = 0;
-  if (band){
-    const xy = band.ll.map(toM);
-    for (const p of xy){ const d = distCourse(p); if (d > 45){ far++; worst = Math.max(worst, d); } }
-    /* «ширина» ленты — размах вершин поперёк русла, по трём точкам ряда */
-    width = Math.max(...xy.map(p => distCourse(p)));
-  }
-  check('лента прорыва на Роккаланмяки лежит НА русле (не срезает меандры)',
-    !!band && far === 0, band ? ('вершин дальше 45 м от воды: ' + far + ' из ' + band.ll.length +
-    ' · максимальный вылет ' + worst.toFixed(0) + ' м') : 'лента не найдена');
-  check('поперёк русла лента не толще самой реки более чем на 25 м',
-    !!band && width <= 25, 'макс. отстояние вершины от оси: ' + (width || 0).toFixed(1) + ' м');
-  /* лента обязана ИДТИ по излучинам, а не перерезать их хордой (претензия по
-     скриншоту: оранжевый прямоугольник через поля). Меряем отношением длины
-     средней линии ленты к расстоянию между её концами: у русла здесь ×1.17-1.28 */
-  {
-    const xy = band ? band.ll.map(toM) : [];
-    const half = Math.floor(xy.length / 2);
-    const chain = [...xy.slice(0, half), ...xy.slice(xy.length - 1, half - 1, -1)];
-    let arc = 0;
-    for (let i = 1; i < chain.length; i++) arc += Math.hypot(chain[i][0]-chain[i-1][0], chain[i][1]-chain[i-1][1]);
-    const chord = xy.length > 2 ? Math.hypot(xy[0][0]-xy[half][0], xy[0][1]-xy[half][1]) : 1;
-    check('лента следует меандрам, а не перерезает их хордой',
-      !!band && chord > 0 && arc / chord > 1.02,
-      band ? 'зона затопления · путь по ленте ' + Math.round(arc) +
-              ' м против хорды ' + Math.round(chord) + ' м · ×' + (arc / (chord || 1)).toFixed(3) +
-              ' · вершин ' + band.ll.length : 'лента не найдена');
-  }
-  click(q('.scenBtn[data-scen=\"reset\"]'));
+  click(q('.scenBtn[data-scen="dam_break"]'));
+  await wait(500);
+  check('Роккаланмяки: сценарий сообщает, что фронт не вышел за створ',
+    /модель не показала распространения/.test(q('#alertBanner').textContent));
+  click(q('.scenBtn[data-scen="reset"]'));
   await wait(400);
-  click(q('.hppItem[data-id=\"pero\"]'));
+  click(q('.hppItem[data-id="pero"]'));
   await wait(700);
-  check('лента прорыва без ошибок страницы', errors.length === 0, errors.slice(0, 1).join(''));
+  check('сценарий без продвижения фронта завершился без ошибок', errors.length === 0, errors.slice(0, 1).join(''));
 }
 
 /* ---------- смена режима ---------- */

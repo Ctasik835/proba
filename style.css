@@ -29,7 +29,7 @@ html,body{height:100%;margin:0;font-family:'Segoe UI',Roboto,system-ui,sans-seri
   padding:8px 14px;border-radius:8px;font-size:12px;font-weight:500;font-family:inherit}
 #modeTabs button.active{background:rgba(49,201,255,.18);color:var(--acc);font-weight:600}
 
-#sidebar{position:absolute;top:64px;left:12px;bottom:100px;width:var(--rail);z-index:1000;
+#sidebar{position:absolute;top:64px;left:12px;height:min(360px, calc(50vh - 40px));min-height:180px;width:var(--rail);z-index:1000;
   background:var(--panel);backdrop-filter:blur(10px);border:1px solid var(--line);
   border-radius:12px;display:flex;flex-direction:column;overflow:hidden;
   box-shadow:0 8px 28px rgba(0,0,0,.5)}
@@ -71,8 +71,22 @@ html,body{height:100%;margin:0;font-family:'Segoe UI',Roboto,system-ui,sans-seri
 #legend .lgItem{display:inline-flex;align-items:center;gap:4px}
 #legend .lgItem i{width:8px;height:8px;border-radius:50%;display:inline-block}
 
-#details{border-top:1px solid var(--line);padding:10px 14px 14px;font-size:12px;
-  max-height:42%;overflow-y:auto;scrollbar-width:thin}
+#detailsPanel{position:absolute;top:calc(64px + max(180px, min(360px, 50vh - 40px)) + 10px);
+  bottom:100px;left:12px;width:var(--rail);z-index:1000;min-height:90px;display:flex;flex-direction:column;
+  background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;
+  box-shadow:0 8px 28px rgba(0,0,0,.5)}
+#sidebar[hidden],#detailsPanel[hidden]{display:none}
+.station-panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:8px 14px;border-bottom:1px solid var(--line);font-size:12px;color:var(--dim)}
+.panel-close,.station-panel-show{background:var(--panel);border:1px solid var(--line);
+  border-radius:8px;color:var(--acc);padding:5px 9px;cursor:pointer;font:inherit}
+.station-panel-show{position:absolute;left:12px;z-index:1000;font-size:12px}
+#sidebarShowBtn{top:64px}
+#detailsShowBtn{top:104px}
+#sidebar:not([hidden]) ~ #detailsShowBtn{top:calc(74px + max(180px, min(360px, 50vh - 40px)))}
+#sidebar[hidden] ~ #detailsPanel{top:104px}
+#details{padding:10px 14px 14px;font-size:12px;flex:1;min-height:0;
+  overflow-y:auto;scrollbar-width:thin}
 #details h3{margin:0 0 8px;font-size:13px;color:var(--acc)}
 .kv{display:flex;justify-content:space-between;gap:8px;padding:3px 0;
   border-bottom:1px dashed rgba(255,255,255,.06)}
@@ -211,13 +225,16 @@ input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:4px}
 }
 /* узкие экраны: панели не выбрасываются из DOM, а складываются в ящики */
 @media(max-width:900px){
-  #statusBar{display:none}
-  #mobileBar{display:flex}
-  #topbar{left:12px;right:180px;padding:8px 12px}
+  #statusBar,.resizer{display:none}
+  #mobileBar{display:flex;top:52px;left:12px;right:auto;flex-wrap:wrap}
+  #topbar{right:12px}
+  #updateReady{margin-top:42px}
+  #topbar{left:12px;padding:8px 12px}
   #modeTabs{top:auto;bottom:96px;left:12px;right:12px;transform:none;justify-content:space-between}
-  #sidebar{top:auto;bottom:0;left:0;right:0;width:auto;max-height:62vh;border-radius:14px 14px 0 0;
+  #sidebar,#detailsPanel,#sidebar[hidden] ~ #detailsPanel{top:auto;bottom:0;left:0;right:0;width:auto;height:46vh;min-height:0;max-height:62vh;border-radius:14px 14px 0 0;
     transform:translateY(101%);transition:transform .2s ease;z-index:1400}
-  #sidebar.open{transform:translateY(0)}
+  #sidebar.open,#detailsPanel.open{transform:translateY(0)}
+  #sidebar:not(.open),#detailsPanel:not(.open),.station-panel-show{display:none}
   #chartPanel{right:0;left:0;bottom:0;width:auto;height:46vh;border-radius:14px 14px 0 0;
     transform:translateY(101%);transition:transform .2s ease;z-index:1400}
   #chartPanel.open{transform:translateY(0)}
@@ -234,7 +251,6 @@ input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:4px}
 }
 @media(max-width:520px){
   #topbar p{display:none}
-  #topbar{right:190px}
 }
 
 /* штамп сборки — диагностика кэша */
