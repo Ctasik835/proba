@@ -29,7 +29,18 @@
   <button data-mode="climate" role="tab" aria-selected="false">🌍 Климат</button>
 </div>
 
-<div id="alertBanner" role="status" aria-live="assertive">💥 ПРОРЫВ ПЛОТИНЫ</div>
+<div id="scenarioNotice">
+  <div id="alertBanner" role="status" aria-live="assertive">💥 ПРОРЫВ ПЛОТИНЫ</div>
+  <div id="floodPlayback" role="group" aria-label="Управление прорывом" hidden>
+    <div class="flood-playback-buttons">
+      <button id="floodPlay" type="button">Пауза</button>
+      <button id="floodReplay" type="button">Повтор</button>
+      <output id="floodTime" for="floodSeek"></output>
+    </div>
+    <label class="visually-hidden" for="floodSeek">Положение фронта по времени прорыва</label>
+    <input id="floodSeek" type="range" min="0" max="1000" value="0" step="1" aria-describedby="floodTime"/>
+  </div>
+</div>
 <div id="statusBar" class="drag-handle" title="Перетащите, чтобы переставить · двойной клик — вернуть на место"><b>Статус:</b> <span id="statusText" role="status" aria-live="polite">инициализация…</span><button id="refreshBtn" type="button" title="Обновить данные (сбросить кэш данных)" aria-label="Обновить данные и сбросить кэш данных">⟳</button></div>
 
 <!-- переключатели панелей для узких экранов -->
@@ -37,6 +48,7 @@
   <button id="panelToggle" type="button" aria-expanded="false" aria-controls="sidebar">☰ Станции</button>
   <button id="detailsToggle" type="button" aria-expanded="false" aria-controls="detailsPanel">Паспорт</button>
   <button id="chartToggle" type="button" aria-expanded="false" aria-controls="chartPanel">📈 График</button>
+  <button id="layoutReset" type="button">Сбросить расположение окон</button>
 </div>
 
 <aside id="sidebar">

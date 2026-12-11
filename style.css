@@ -152,11 +152,23 @@ input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:4px}
 #chartPanel canvas{display:block;width:100%!important;height:100%!important}
 .chart-label{font-size:10px;color:#6d8199;margin:0 0 2px 4px}
 
-#alertBanner{position:absolute;top:110px;left:50%;transform:translateX(-50%);z-index:1500;
+#scenarioNotice{position:absolute;top:110px;left:50%;transform:translateX(-50%);z-index:1500;
+  width:max-content;max-width:min(760px,92vw);pointer-events:none}
+#alertBanner{
   background:rgba(255,59,59,.94);color:#fff;padding:10px 22px;border-radius:10px;
   font-size:13px;font-weight:600;display:none;box-shadow:0 8px 32px rgba(255,59,59,.5);
   max-width:min(760px,92vw);text-align:center}
 #alertBanner.show{display:block}
+#floodPlayback{min-width:min(270px, 85vw);margin:7px auto 0;padding:8px 12px;width:max-content;
+  max-width:100%;border:1px solid var(--line);border-radius:10px;background:var(--panel);
+  font-size:12px;pointer-events:auto}
+.flood-playback-buttons{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.flood-playback-buttons button{padding:5px 8px;background:#1a2430;color:var(--txt);
+  border:1px solid var(--line);border-radius:6px;cursor:pointer}
+.flood-playback-buttons output{margin-left:auto;color:var(--dim);font-variant-numeric:tabular-nums}
+#floodSeek{display:block;width:100%;margin:7px 0 0;accent-color:var(--acc)}
+.scenario-deltas{margin:8px 0;padding:6px 8px;border:1px solid var(--line);border-radius:8px}
+.scenario-deltas h4{margin:0 0 4px;color:var(--acc);font-size:12px}
 
 /* Статус-окно. Два момента, из-за которых оно мешало:
    1) стояло на top:64px — то есть сразу под свёрнутым переключателем слоёв, куда
@@ -183,10 +195,11 @@ input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:4px}
 #refreshBtn:hover{background:rgba(49,201,255,.25)}
 
 /* переключатели панелей — только на узких экранах */
-#mobileBar{display:none;position:absolute;top:12px;right:12px;z-index:1200;gap:6px}
+#mobileBar{display:flex;position:absolute;top:64px;left:50%;transform:translateX(-50%);z-index:1200;gap:6px}
 #mobileBar button{background:var(--panel);border:1px solid var(--line);border-radius:10px;
   color:var(--dim);font:500 12px/1 'Segoe UI',system-ui,sans-serif;padding:9px 12px;cursor:pointer;
   backdrop-filter:blur(10px);box-shadow:0 8px 28px rgba(0,0,0,.5)}
+#mobileBar button:not(#layoutReset){display:none}
 #mobileBar button.on{color:var(--acc);border-color:rgba(49,201,255,.5);background:rgba(49,201,255,.18)}
 
 #updateReady{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:2000;
@@ -227,9 +240,11 @@ input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:4px}
 /* узкие экраны: панели не выбрасываются из DOM, а складываются в ящики */
 @media(max-width:900px){
   #statusBar,.resizer{display:none}
-  #mobileBar{display:flex;top:52px;left:12px;right:auto;flex-wrap:wrap}
+  #mobileBar{top:52px;left:12px;right:12px;transform:none;flex-wrap:wrap;pointer-events:none}
+  #mobileBar button:not(#layoutReset){display:block}
+  #mobileBar button{pointer-events:auto}
   #topbar{right:12px}
-  #updateReady{margin-top:42px}
+  #updateReady{bottom:auto;top:56px;left:50%;margin-top:68px}
   #topbar{left:12px;padding:8px 12px}
   #modeTabs{top:auto;bottom:96px;left:12px;right:12px;transform:none;justify-content:space-between}
   #sidebar,#detailsPanel,#sidebar[hidden] ~ #detailsPanel{top:auto;bottom:0;left:0;right:0;width:auto;height:46vh;min-height:0;max-height:62vh;border-radius:14px 14px 0 0;
@@ -242,10 +257,8 @@ input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:4px}
   #timeline{left:12px;right:12px;bottom:12px;height:64px;padding:0 12px;gap:8px}
   #dateBox{min-width:78px;font-size:12px}
   #speedBox{display:none}
-  #alertBanner{top:auto;bottom:170px;font-size:12px;padding:8px 14px}
-  /* на узком экране bottom:96px занят переключателем режимов (#modeTabs) —
-     уводим плашку обновления наверх, под #mobileBar */
-  #updateReady{bottom:auto;top:56px;left:50%}
+  #scenarioNotice{top:auto;bottom:170px}
+  #alertBanner{font-size:12px;padding:8px 14px}
   #buildStamp{display:none}
   /* на телефоне показ/скрытие — через тумблер в #mobileBar */
   #chartShowBtn{display:none!important}

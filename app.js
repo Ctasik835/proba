@@ -1115,6 +1115,20 @@ async function loadStation(h, mode){
    ПЕРЕСЧЁТ ПОД СЦЕНАРИЙ
    Модель ряда — в model.js (simulate), здесь только связка с состоянием.
    ============================================================ */
+const normalScenarios = new WeakMap();
+
+function comparisonFor(h){
+  const scenario = S.scenario === 'flood' ? 'Паводок' : S.scenario === 'drought' ? 'Засуха' : '';
+  const data = S.cache[S.mode]?.[h.id];
+  if (!scenario || !data) return null;
+  let normal = normalScenarios.get(data);
+  if (!normal){
+    normal = applyReservoirScenario(simulate(h, data.hydro, data.clim), h, data.hydro.time, 'normal');
+    normalScenarios.set(data, normal);
+  }
+  return { scenario, normal };
+}
+
 function recompute(){
   HPPS.forEach(h => {
     const c = S.cache[S.mode]?.[h.id];
@@ -1237,7 +1251,7 @@ function hppRowSet(id, srcCls, mw){
 }
 
 async function loadPeriodInner(mode){
-  S.results = {}; S.idx = 0; S.playing = false; S.damBreak = null; S.dates = [];
+  S.results = {}; S.idx = 0; S.playing = false; S.dates = [];
   S.cache[mode] = {}; S.sources = {}; S.loadingStation = {};
   S.timeIdx = {}; S.timeLen = {};
 
@@ -1773,33 +1787,86 @@ async function startDamBreak(){
       distances.push(distances[i - 1] + haversineM(...course[i - 1], ...course[i]));
     }
     const distance = distances[distances.length - 1];
-    animateFloodFront(course, distances, [{t:0, front:0}, {t:1, front:distance}], 1, gen, 12000);
+    animateFloodFront(course, distances, [{t:0, front:0}, {t:1, front:distance}], 1, gen, {duration:12000, schematic:true});
   }
 }
 
-function animateFloodFront(course, distances, frames, stepMeters, gen, duration = 18000){
+function animateFloodFront(course, distances, frames, stepMeters, gen, {duration = 18000, schematic = false} = {}){
   const marker = L.circleMarker(course[0], {
     radius:6, color:'#fff', weight:2, fillColor:'#ba2b36', fillOpacity:1, interactive:false
   }).addTo(layerFlood);
-  let frame = 0, segment = 1, furthest = 0;
-  const start = performance.now();
+  const controls = $('floodPlayback');
+  const play = $('floodPlay'), replay = $('floodReplay'), seek = $('floodSeek'), timeLabel = $('floodTime');
   const endTime = frames[frames.length - 1].t;
-  function tick(now){
-    if (S.damBreakGen !== gen) return;
-    const progress = REDUCED_MOTION ? 1 : Math.min(1, (now - start) / duration);
+  let furthest = 0;
+  const samples = frames.map(({ t, front }) => {
+    furthest = Math.max(furthest, stepMeters * front);
+    return { t, distance:furthest };
+  });
+  let progress = REDUCED_MOTION ? 1 : 0;
+  let started = 0, raf = 0;
+
+  const clock = seconds => fmtClock(seconds) + ' ' + Math.floor(seconds % 60) + 'с';
+
+  function draw(){
     const time = progress * endTime;
-    while (frame + 1 < frames.length && frames[frame + 1].t <= time) frame++;
-    const current = frames[frame], next = frames[frame + 1];
-    const blend = next ? Math.max(0, (time - current.t) / (next.t - current.t)) : 0;
-    const distance = furthest = Math.max(furthest, stepMeters * (current.front + blend * ((next?.front ?? current.front) - current.front)));
-    while (segment < course.length - 1 && distances[segment] < distance) segment++;
+    const nextIndex = samples.findIndex(sample => sample.t > time);
+    const previous = nextIndex < 0 ? samples[samples.length - 1] : samples[nextIndex - 1] || {t:0, distance:0};
+    const next = samples[nextIndex];
+    const blend = next ? (time - previous.t) / (next.t - previous.t) : 0;
+    const distance = previous.distance + blend * ((next?.distance ?? previous.distance) - previous.distance);
+    const at = distances.findIndex(d => d > distance);
+    const segment = at < 0 ? distances.length - 1 : Math.max(1, at);
     const span = distances[segment] - distances[segment - 1];
     const offset = span ? Math.max(0, Math.min(1, (distance - distances[segment - 1]) / span)) : 0;
     const from = course[segment - 1], to = course[segment];
     marker.setLatLng([from[0] + offset * (to[0] - from[0]), from[1] + offset * (to[1] - from[1])]);
-    if (progress < 1) requestAnimationFrame(tick);
+    seek.value = Math.round(progress * +seek.max);
+    const label = schematic ? Math.round(progress * 100) + '% пути' : clock(time) + ' / ' + clock(endTime);
+    if (timeLabel.textContent !== label) timeLabel.textContent = label;
+    seek.setAttribute('aria-valuetext', label);
   }
-  requestAnimationFrame(tick);
+
+  function tick(now){
+    if (S.damBreakGen !== gen) return;
+    raf = 0;
+    progress = Math.min(1, (now - started) / duration);
+    draw();
+    if (progress < 1) raf = requestAnimationFrame(tick);
+    else play.textContent = 'С начала';
+  }
+  function pause(){
+    cancelAnimationFrame(raf);
+    raf = 0;
+    play.textContent = progress === 1 ? 'С начала' : 'Продолжить';
+  }
+  function resume(){
+    if (progress === 1) progress = 0;
+    started = performance.now() - progress * duration;
+    play.textContent = 'Пауза';
+    raf = requestAnimationFrame(tick);
+  }
+  play.onclick = () => raf ? pause() : resume();
+  replay.onclick = () => {
+    pause();
+    progress = 0;
+    draw();
+    if (!REDUCED_MOTION) resume();
+  };
+  seek.oninput = () => {
+    progress = +seek.value / +seek.max;
+    pause();
+    draw();
+  };
+  S.damBreak.stopPlayback = () => {
+    pause();
+    controls.hidden = true;
+    play.onclick = replay.onclick = seek.oninput = null;
+  };
+  controls.hidden = false;
+  draw();
+  if (REDUCED_MOTION) pause();
+  else resume();
 }
 
 function showFloodZone(h, course, points, length, info, gen){
@@ -1817,7 +1884,7 @@ function showFloodZone(h, course, points, length, info, gen){
   }
 
   const reach = fmtNum(length/1000,1);
-  $('alertBanner').textContent = `ПРОРЫВ · схематичная зона затопления · ${reach} км вниз по руслу`;
+  $('alertBanner').textContent = `ПРОРЫВ · максимальная зона затопления (схема) · ${reach} км вниз по руслу`;
   $('alertBanner').classList.add('show');
   recompute(); render();
   $('details').innerHTML = detailsHTML(h);
@@ -1835,6 +1902,7 @@ function stopDamBreak(){
   /* генерация прогона: отложенное открытие окна (таймер 400–500 мс) не должно
      вылезти уже после выключения сценария */
   S.damBreakGen = (S.damBreakGen || 0) + 1;
+  S.damBreak?.stopPlayback?.();
   S.damBreak = null;
   clear(layerFlood);
   clear(layerFloodZone);
@@ -2044,6 +2112,7 @@ function buildUI(){
     if (isReset) S.scenario = 'normal';
     else if (sc === S.scenario && sc !== 'dam_break' && sc !== 'release') return;
     else S.scenario = sc;
+    S.lastChartUpdate = -Infinity;
 
     /* анимации чужих сценариев глушим всегда, перед переходом */
     if (S.scenario !== 'dam_break') stopDamBreak();
@@ -2089,7 +2158,7 @@ function buildUI(){
       interaction:{ mode:'index', intersect:false },
       elements:{ point:{ radius:0 } },
       plugins:{
-        legend:{ display:false },
+        legend:{ display:false, labels:{color:'#dbe6f2', boxWidth:12, font:{size:10}} },
         /* подсказка была отключена на графике мощности — при этом
            updateChart() каждый кадр готовил для неё fmtAxisPower() */
         tooltip:{
@@ -2272,6 +2341,7 @@ async function selectHPP(id, fromList){
   /* При активном сценарии сброса переключение доступно только на Перовскую */
   if (S.scenario === 'release' && id !== 'pero') return;
   S.selected = id;
+  S.lastChartUpdate = -Infinity;
   const h = HPPS.find(x => x.id === id);
   if (!h) return;
 
@@ -2340,6 +2410,24 @@ async function selectHPP(id, fromList){
 
   if (S.scenario === 'dam_break') startDamBreak();
   else { updateChart(); render(); }
+}
+
+function comparisonHTML(h, result, i){
+  const comparison = comparisonFor(h);
+  if (!comparison) return '';
+  const { scenario, normal } = comparison;
+  const rows = [
+    ['Уровень', 'level', 'м', 2],
+    ['Расход через створ', 'flow', 'м³/с', 2]
+  ];
+  if (!h.notHPP) rows.push(['Мощность', 'power', 'МВт', 3]);
+  return `<section class="scenario-deltas" aria-label="Сравнение с нормой">
+    <h4>${scenario} · разница с нормой</h4>
+    ${rows.map(([label, key, unit, digits]) => {
+      const value = Number((result[key][i] - normal[key][i]).toFixed(digits));
+      return `<div class="kv"><span>${label}</span><span>${value > 0 ? '+' : ''}${fmtNum(value, digits)} ${unit}</span></div>`;
+    }).join('')}
+  </section>`;
 }
 
 function detailsHTML(h){
@@ -2424,6 +2512,7 @@ function detailsHTML(h){
   <div class="kv"><span>Дата ряда</span><span>${fmtDateRu(S.dates[S.idx])}</span></div>
   <div class="kv ${overtop?'danger':''}"><span>Текущий уровень</span><span>${fmtNum(r.level[i],2)} м</span></div>
   ${waterRows}
+  ${comparisonHTML(h, r, i)}
   <div class="kv ${overtop?'danger':''}"><span>Текущая мощность</span><span>${h.notHPP ? '—' : fmtMW(r.power[i])}</span></div>
   <div class="kv"><span>Выработка за период</span><span>${fmtEnergyKWh(r.kwh)}</span></div>
   <div style="margin-top:8px;padding:8px 10px;background:rgba(255,59,59,.08);border:1px solid rgba(255,59,59,.25);border-radius:8px;font-size:11px;line-height:1.5">
@@ -2458,13 +2547,20 @@ function updateChart(){
      расходились, и график рисовал «дырки»/чужие точки. */
   const i = S.idx, W = CHART_WINDOW;
   const a = Math.max(0, i-W), b = Math.min(S.dates.length, i+W);
-  const labels=[], pw=[], lv=[];
+  const comparison = comparisonFor(h);
+  const labels=[], pw=[], lv=[], normalPower=[], normalLevel=[];
+  let idxMark = 0;
   for (let k = a; k < b; k++){
     const rk = alignIndex(k, len, S.timeIdx[h.id], S.dates[k]);
     if (rk < 0) continue;
+    if (k <= i) idxMark = labels.length;
     labels.push(chartTickLabel(S.dates[k], a, b));
     pw.push(r.power[rk]);
     lv.push(r.level[rk]);
+    if (comparison){
+      normalPower.push(comparison.normal.power[rk]);
+      normalLevel.push(comparison.normal.level[rk]);
+    }
   }
   if (!labels.length) return;
 
@@ -2475,18 +2571,26 @@ function updateChart(){
   const win = S.mode === 'climate' ? 5 : 1;
   const pwS = movingAverage(pw, win).map(v => Math.round(v*100)/100);
   const lvS = movingAverage(lv, win).map(v => Math.round(v*100)/100);
-  const idxMark = Math.max(0, Math.min(i - a, labels.length - 1));
+  const scenarioLabel = comparison?.scenario || 'Норма';
+  function normalLine(values){
+    return { label:'Норма', data:movingAverage(values, win), borderColor:'#a0aab6',
+      borderDash:[5, 4], borderWidth:1.6, fill:false, tension:.15, pointRadius:0 };
+  }
 
   cp.data.labels = labels;
   cp.data.datasets = [{
-    data:pwS, borderColor:'#31c9ff', backgroundColor:'rgba(49,224,255,.06)',
+    label:scenarioLabel, data:pwS, borderColor:'#31c9ff', backgroundColor:'rgba(49,224,255,.06)',
     borderWidth:1.6, fill:false, tension:.15,
     pointRadius: labels.map((_,j) => j === idxMark ? 3 : 0),
     pointBackgroundColor:'#ffffff'
   }];
   cp.options.scales.y.title.text = h.notHPP ? 'нет ГЭС' : 'Мощность';
   cp.options.scales.x.display = false;
-  cp.options.plugins.legend.display = false;
+  const showPowerComparison = !!comparison && !h.notHPP;
+  if (showPowerComparison) cp.data.datasets.push(normalLine(normalPower));
+  cp.options.plugins.legend.display = showPowerComparison;
+  cp.options.plugins.tooltip.callbacks.label = ctx =>
+    (showPowerComparison ? ctx.dataset.label + ' · ' : '') + fmtAxisPower(ctx.parsed.y);
   const lblP = $('chartLabelPower'), lblL = $('chartLabelLevel');
   if (lblP) lblP.textContent = (h.notHPP ? 'мощность не вырабатывается' : 'мощность, МВт') +
     (S.scenario === 'flood' ? ' · сценарий: паводок (весенний разбор по календарю)'
@@ -2494,25 +2598,27 @@ function updateChart(){
   if (lblL) lblL.textContent = 'уровень водохранилища, м (НПУ ' + fmtNum(h.nmu,1) + ' · УМО ' + fmtNum(h.umo,1) + ')';
   cp.options.scales.y.ticks.callback = v => fmtAxisPower(+v);
   /* Фиксированный вертикальный масштаб — линия не липнет к краям графика */
-  const pMax = Math.max(h.capacityMW || 0, ...pw) * 1.15;
+  const pMax = Math.max(h.capacityMW || 0, ...pw, ...normalPower) * 1.15;
   cp.options.scales.y.min = 0;
   cp.options.scales.y.max = pMax > 0 ? pMax : 1;
   cp.update('none');
 
   cl.data.labels = labels;
   cl.data.datasets = [{
-    data:lvS, borderColor:'#ffb02e', backgroundColor:'rgba(255,176,46,.06)',
+    label:scenarioLabel, data:lvS, borderColor:'#ffb02e', backgroundColor:'rgba(255,176,46,.06)',
     borderWidth:1.6, fill:false, tension:.15,
     pointRadius: labels.map((_,j) => j === idxMark ? 3 : 0),
     pointBackgroundColor:'#ffffff'
   }];
+  if (comparison) cl.data.datasets.push(normalLine(normalLevel));
+  cl.options.plugins.legend.display = !!comparison;
   cl.options.scales.y.title.text = 'Уровень ВБ, м';
   cl.options.scales.y.ticks.callback = v => fmtNum(+v, 1);
-  const lMin = (h.umo != null ? h.umo : Math.min(...lvS)) - 0.5;
-  const lMax = (h.nmu != null ? h.nmu : Math.max(...lvS)) + 0.5;
+  const lMin = Math.min(h.umo ?? Infinity, ...lvS, ...normalLevel) - 0.5;
+  const lMax = Math.max(h.nmu ?? -Infinity, ...lvS, ...normalLevel) + 0.5;
   cl.options.scales.y.min = lMin;
   cl.options.scales.y.max = Math.max(lMax, lMin + 0.5);
-  cl.options.plugins.tooltip.callbacks.label = ctx => fmtNum(ctx.parsed.y, 2) + ' м';
+  cl.options.plugins.tooltip.callbacks.label = ctx => (comparison ? ctx.dataset.label + ' · ' : '') + fmtNum(ctx.parsed.y, 2) + ' м';
   cl.update('none');
 }
 
@@ -2721,6 +2827,16 @@ function applyLayout(el, box){
   el.style.height = Math.round(box.h) + 'px';
 }
 
+function resetWindowGeometry(el){
+  for (const prop of ['position', 'left', 'top', 'width', 'height', 'right', 'bottom']) el.style[prop] = '';
+}
+
+function resetWindowsLayout(){
+  try { localStorage.removeItem(LAYOUT_KEY); } catch {}
+  for (const id of WINDOWS) resetWindowGeometry($(id));
+  resizeCharts();
+}
+
 const isButton = el => !!(el && el.closest && el.closest('button'));
 
 function makeDraggable(id, handleSelector, opts){
@@ -2771,10 +2887,8 @@ function makeDraggable(id, handleSelector, opts){
   handle.addEventListener('dblclick', e => {
     if (isButton(e.target)) return;              // двойной клик по ✕ — не «вернуть окно»
     clearLayout(id);
-    el.style.position = ''; el.style.left = ''; el.style.top = '';
-    el.style.width = ''; el.style.height = ''; el.style.right = ''; el.style.bottom = '';
-    if (S.chartPower) S.chartPower.resize();
-    if (S.chartLevel) S.chartLevel.resize();
+    resetWindowGeometry(el);
+    resizeCharts();
   });
 }
 
@@ -2824,8 +2938,7 @@ function restoreWindows(){
     const el = $(id);
     if (!el) return;
     if (NARROW()){
-      el.style.position = ''; el.style.left = ''; el.style.top = '';
-      el.style.width = ''; el.style.height = ''; el.style.right = ''; el.style.bottom = '';
+      resetWindowGeometry(el);
       return;
     }
     const box = saved[id];
@@ -2834,6 +2947,7 @@ function restoreWindows(){
 }
 
 function makeWindowsDraggable(){
+  $('layoutReset').onclick = resetWindowsLayout;
   restoreWindows();
   makeDraggable('sidebar', '.drag-handle');
   makeResizable('sidebar', 240, 180);
