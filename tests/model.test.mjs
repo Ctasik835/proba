@@ -122,6 +122,42 @@ test('simulate держит уровень в коридоре УМО..НПУ и
   }
 });
 
+test('суточная энергия выражена в кВт·ч и не исчезает при форматировании', () => {
+  const result = GES.simulate(HPP, {q:[0.5]}, null);
+  assert.ok(result.power[0] > 0);
+  assert.equal(result.kwh, result.power[0] * 24_000);
+  assert.match(GES.fmtEnergyKWh(420), /420.*кВт·ч/);
+  assert.match(GES.fmtEnergyKWh(24_000), /24.*МВт·ч/);
+});
+
+test('месячные осадки и средний расход интегрируются по всем дням месяца', () => {
+  const time = GES.dayRange('2008-02-01', '2008-02-29');
+  const daily = GES.simulate(HPP, {time, q:time.map(() => 0.6)}, {time, p:time.map(() => 2)});
+  const monthly = GES.simulate(HPP, {time:['2008-02-15'], q:[0.6], stepDays:[29]},
+    {time:['2008-02-15'], p:[58]});
+  assert.equal(monthly.kwh, daily.kwh);
+  assert.deepEqual(monthly.balance, daily.balance);
+  assert.ok(Math.abs(monthly.balance.inflow - 29 * 0.6 * 86400) < 1e-8);
+});
+
+test('расход и погода совмещаются по датам, включая пропущенные дни', () => {
+  const time = ['2024-01-01', '2024-01-02', '2024-01-03'];
+  const hydro = {time, q:[0.5, 0.5, 0.5]};
+  const missing = GES.simulate(HPP, hydro, {time:[time[0], time[2]], p:[0, 100], t:[6, 9]});
+  const explicit = GES.simulate(HPP, hydro, {time, p:[0, null, 100], t:[6, null, 9]});
+  assert.deepEqual(missing, explicit);
+});
+
+test('после исчерпания доступного запаса отток ограничен и баланс замыкается', () => {
+  const q = [2, ...Array(60).fill(0)];
+  const result = GES.simulate(HPP, {q}, {t:q.map(() => 32)});
+  const balance = result.balance;
+  assert.ok(result.power[0] > 0);
+  assert.equal(result.flow.at(-1), 0);
+  assert.ok(Math.abs(balance.residual) < 1e-6);
+  assert.ok(balance.release + balance.evaporation <= balance.initial + balance.inflow + 1e-6);
+});
+
 test('simulate: плотина без генератора (capacityMW = 0) не даёт NaN в загрузке', () => {
   const dam = Object.assign({}, HPP, { capacityMW: 0, notHPP: true });
   const data = GES.syntheticData(dam, 'history', { now: Date.UTC(2025, 5, 1) });

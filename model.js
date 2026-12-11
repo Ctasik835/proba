@@ -114,7 +114,10 @@
   function fmtEnergyKWh(kwh){
     const n = Number(kwh);
     if (!Number.isFinite(n) || n <= 0) return '0 кВт·ч';
-    return n / 1e9 >= 0.05 ? fixed(n / 1e9, 1) + ' млрд кВт·ч' : fixed(n / 1e6, 0) + ' млн кВт·ч';
+    if (n >= 1e9) return fixed(n / 1e9, 2) + ' млрд кВт·ч';
+    if (n >= 1e6) return fixed(n / 1e6, 2) + ' млн кВт·ч';
+    if (n >= 1e3) return fixed(n / 1e3, 2) + ' МВт·ч';
+    return fixed(n, 2) + ' кВт·ч';
   }
   /* Подпись деления оси графика мощности. */
   function fmtAxisPower(v){
@@ -205,47 +208,81 @@
     const n = hydro.q.length;
     const cap = h.capacityMW || 0;
     const out = { level: [], area: [], power: [], flow: [], spill: [], head: [], lf: [], kwh: 0 };
-    const cs = new Float64Array(n + 1);
-    for (let i = 0; i < n; i++) cs[i + 1] = cs[i] + (hydro.q[i] || 0);
-    const WIN = 60;
-    const trail = i => { const a = Math.max(0, i - WIN), b = i + 1; return (cs[b] - cs[a]) / (b - a); };
-    const targetX = 0.62;
-    let vol = VofX(targetX);
+    // Климатический вход задаёт средний расход и сумму осадков за интервал.
+    // Интегрируем по суткам, чтобы медленный месячный ряд не менял устойчивость схемы.
+    const climateIndex = hydro.time && clim?.time ? new Map(clim.time.map((date, i) => [date, i])) : null;
+    const targetX = 0.62, targetVolume = VofX(targetX);
+    const minVolume = VofX(0.02), maxVolume = VofX(1);
+    const recent = new Float64Array(61);
+    let vol = targetVolume, count = 0, qSum = 0, previousEnd = null;
+    const balance = { initial:vol, restartAdjustment:0, inflow:0, rain:0, evaporation:0, release:0, final:vol, residual:0 };
+    out.balance = balance;
     for (let i = 0; i < n; i++){
-      const x = Math.min(1, Math.max(1e-6, xOfV(vol)));
-      const level = h.umo + x * dh;
-      const area = AofX(x);
-      const T = (clim && clim.t && clim.t[i] != null) ? clim.t[i] : 8;
-      const Pr = (clim && clim.p && clim.p[i] != null) ? clim.p[i] : 0;
-      const Qevap = Math.max(0, 0.12 * (T + 2)) / 1000 * area / 86400;
-      const Qrain = Pr / 1000 * area / 86400;
-      const Qnet = Math.max(0, hydro.q[i] || 0) + Qrain - Qevap;
-      const Qbase = trail(i);
-      const err = level - (h.umo + targetX * dh);
-      const Qrel = Math.max(0, Qbase + err * area / (20 * 86400));
-      const tw = tailBase + 1.6 * Math.pow(Math.min(1.2, Qrel / (QmaxT + 1)), 0.5);
-      const headNet = Math.max(2, (level - tw) * 0.97);
-      const Qcap = QmaxT * Math.min(1.15, Math.sqrt(h.head / Math.max(5, headNet)));
-      const Qt = Math.min(Qrel, Qcap);
-      let Qsp = Math.max(0, Qrel - Qt);
-      if (level < h.nmu - 0.5) Qsp = 0;
-      let volNew = vol + (Qnet - Qt - Qsp) * 86400;
-      if (volNew > VofX(1)){ Qsp += (volNew - VofX(1)) / 86400; volNew = VofX(1); }
-      if (volNew < VofX(0.02)) volNew = VofX(0.02);
-      vol = volNew;
-      const qr = QmaxT > 0 ? Math.min(1, Qt / QmaxT) : 0;
-      const etaPart = 1 - 0.30 * Math.pow(1 - qr, 2);
-      const ice = T < -5 ? 0.98 : 1;
-      let P = 1000 * 9.81 * Qt * headNet * h.eff * etaPart * ice / 1e6;
-      P = Math.min(P, cap);
-      out.kwh += P * 24;
-      out.level.push(level); out.area.push(area / 1e6);
-      out.power.push(P); out.flow.push(Qt + Qsp); out.spill.push(Qsp);
-      out.head.push(headNet);
-      /* У плотин без генератора (capacityMW = 0) деление давало 0/0 =
-         NaN → «Загрузка: NaN %» в попапе и вечно красная метка. */
-      out.lf.push(cap > 0 ? P / cap : 0);
+      const days = hydro.stepDays?.[i] > 0 ? hydro.stepDays[i] : 1;
+      const date = hydro.time?.[i];
+      const month = days > 1 && date ? date.slice(0, 7) + '-01' : date;
+      const start = month ? isoToUTC(month) : NaN;
+      if (previousEnd !== null && start > previousEnd){
+        // Разрыв между периодами, например 2025–2041: промежуточный сток неизвестен.
+        balance.restartAdjustment += targetVolume - vol;
+        vol = targetVolume;
+        count = qSum = 0;
+        recent.fill(0);
+      }
+      previousEnd = Number.isFinite(start) ? start + days * DAY_MS : null;
+      const ci = climateIndex ? climateIndex.get(date) : i;
+      const T = clim?.t?.[ci] ?? 8;
+      const rainPerDay = Math.max(0, clim?.p?.[ci] ?? 0) / days;
+      const inflow = Math.max(0, hydro.q[i] || 0);
+      let power = 0, flow = 0, spill = 0, head = 0;
+      for (let day = 0; day < days; day++){
+        const x = Math.min(1, Math.max(1e-6, xOfV(vol)));
+        const level = h.umo + x * dh;
+        const area = AofX(x);
+        if (day === 0){ out.level.push(level); out.area.push(area / 1e6); }
+        const rain = rainPerDay / 1000 * area;
+        const evaporation = Math.min(Math.max(0, 0.12 * (T + 2)) / 1000 * area,
+          Math.max(0, vol - minVolume) + inflow * 86400 + rain);
+        const netVolume = vol + inflow * 86400 + rain - evaporation;
+        const slot = count++ % recent.length;
+        qSum += inflow - recent[slot];
+        recent[slot] = inflow;
+        const qBase = qSum / Math.min(recent.length, count);
+        const qRelease = Math.max(0, qBase + (level - h.umo - targetX * dh) * area / (20 * 86400));
+        const available = Math.max(0, (netVolume - minVolume) / 86400);
+        const tail = tailBase + 1.6 * Math.sqrt(Math.min(1.2, qRelease / (QmaxT + 1)));
+        const headNet = Math.max(0, (level - tail) * 0.97);
+        const qCap = QmaxT * Math.min(1.15, Math.sqrt(h.head / Math.max(5, headNet)));
+        const qTurbine = headNet > 0 ? Math.min(qRelease, qCap, available) : 0;
+        let qSpill = level >= h.nmu - 0.5
+          ? Math.max(0, Math.min(qRelease, available) - qTurbine) : 0;
+        const afterRelease = netVolume - (qTurbine + qSpill) * 86400;
+        qSpill += Math.max(0, (afterRelease - maxVolume) / 86400);
+        vol = Math.min(afterRelease, maxVolume);
+
+        const load = QmaxT > 0 ? Math.min(1, qTurbine / QmaxT) : 0;
+        const etaPart = 1 - 0.30 * (1 - load) ** 2;
+        const ice = T < -5 ? 0.98 : 1;
+        const mw = Math.min(cap, 1000 * 9.81 * qTurbine * headNet * h.eff * etaPart * ice / 1e6);
+        power += mw;
+        flow += qTurbine + qSpill;
+        spill += qSpill;
+        head += headNet;
+        balance.inflow += inflow * 86400;
+        balance.rain += rain;
+        balance.evaporation += evaporation;
+        balance.release += (qTurbine + qSpill) * 86400;
+      }
+      out.kwh += power * 24000;
+      out.power.push(power / days);
+      out.flow.push(flow / days);
+      out.spill.push(spill / days);
+      out.head.push(head / days);
+      out.lf.push(cap > 0 ? power / days / cap : 0);
     }
+    balance.final = vol;
+    balance.residual = balance.initial + balance.restartAdjustment + balance.inflow + balance.rain -
+      balance.evaporation - balance.release - balance.final;
     out.p1 = p1;
     return out;
   }

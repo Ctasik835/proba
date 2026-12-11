@@ -957,6 +957,17 @@ check('после смены режима график не пустой', (char
 click(q('#modeTabs button[data-mode="history"]'));
 await wait(2000);
 
+click(q('#modeTabs button[data-mode="archive"]'));
+await wait(400);
+const archiveDetails = q('#details').textContent;
+check('архив Перовки: отдельная ось из 1827 наблюдений поста',
+  q('#slider').max === '1826' && /72007/.test(archiveDetails) && /Уровень над нулём поста/.test(archiveDetails));
+check('архив Перовки: остальные станции недоступны',
+  qa('.hppItem:disabled').length === 5 && !q('.hppItem[data-id="pero"]').disabled);
+click(q('#modeTabs button[data-mode="history"]'));
+await wait(1700);
+check('выход из архива снова открывает все станции', qa('.hppItem:disabled').length === 0);
+
 /* ---------- UI-мелочи, которые ломались вместе с boot() ---------- */
 q('#map').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 click(q('#panelToggle'));

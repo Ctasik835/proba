@@ -11,7 +11,7 @@ const {
   simulate, syntheticData: gesSynthetic, releaseCalculate, movingAverage,
   scenarioFactor, damBreakView, alignIndex, buildTimeIndex,
   applyReservoirScenario, shorelineRings,
-  dayOfYear, daysInMonth, utcToISO, todayISO,
+  dayRange, dayOfYear, daysInMonth, utcToISO, todayISO,
   num: fmtNum, fmtMW, fmtAxisPower, fmtEnergyKWh, fmtDateRu, isoToUTC
 } = window.GES;
 
@@ -353,7 +353,7 @@ function ensureOfflineRetry(){
   offlineRetryTimer = setInterval(async () => {
     if (apiAvailable !== false) return;
     await pingAPI();
-    if (apiAvailable === true && !S.loading) loadPeriod(S.mode);
+    if (apiAvailable === true && !S.loading && S.mode !== 'archive') loadPeriod(S.mode);
   }, 30000);
 }
 
@@ -1054,7 +1054,7 @@ async function fetchFromAPI(h, mode){
        не вызываются. */
     const cd = (typeof CLIMATE_DATA !== 'undefined') ? CLIMATE_DATA[h.id] : null;
     if (!cd || !cd.hist || !cd.hist.length) throw new Error('нет климатической модели для станции');
-    const time = [], p = [], t = [];
+    const time = [], p = [], t = [], stepDays = [];
     const rows = cd.hist.concat(cd.fut || []);
     for (const row of rows){
       const y = row[0];
@@ -1062,7 +1062,9 @@ async function fetchFromAPI(h, mode){
         const v = row[m+1];
         if (v == null) continue;
         time.push(`${y}-${String(m+1).padStart(2,'0')}-15`);
-        p.push(v * daysInMonth(y, m+1));   // мм/день → мм/мес (календарь UTC, model.js)
+        const days = daysInMonth(y, m+1);
+        stepDays.push(days);
+        p.push(v * days);   // мм/день → мм/мес (календарь UTC, model.js)
         t.push(null);
       }
     }
@@ -1074,7 +1076,7 @@ async function fetchFromAPI(h, mode){
     /* Месячный ряд: точка данных — середина месяца (15-е). Из-за другой
        сетки дат он не совпадает с суточным рядом по индексу — поэтому
        все ряды сводятся по дате (GES.alignIndex), а не по номеру. */
-    return { hydro:{time, q}, clim:{time, t, p},
+    return { hydro:{time, q, stepDays}, clim:{time, t, p},
              meta: { model:'CMIP6 ens-mean SSP5-8.5', grid_code:'месяц, 15-е число', timezone:'UTC' } };
   }
   /* история/прогноз — тот же пакетный запрос, но для одной станции
@@ -1143,7 +1145,7 @@ function recompute(){
       q = q.map((v, k) => (v || 0) * scenarioFactor(h, times[k], S.scenario));
     }
 
-    const r = setStationSeries(h, null, { hydro: { time: c.hydro.time, q }, clim: c.clim }, null);
+    const r = setStationSeries(h, null, { hydro: { ...c.hydro, q }, clim: c.clim }, null);
 
     /* Зеркало воды. В «паводке»/«засухе» отметка и площадь пересчитываются
        схемой свободным водосбросом; в «норме» (и в режиме климата, где ряд
@@ -1201,7 +1203,7 @@ function updateTimeline(mode, keepIdx){
   if (!keepIdx) S.idx = Math.floor(n / 2);
   S.idx = Math.max(0, Math.min(S.idx, Math.max(0, n - 1)));
   sl.value = S.idx;
-  const fmt = d => mode === 'history' ? String(d).slice(0,4) : String(d).slice(0,7);
+  const fmt = d => (mode === 'history' || mode === 'archive') ? String(d).slice(0,4) : String(d).slice(0,7);
   if (!n){ $('tickA').textContent = $('tickB').textContent = $('tickC').textContent = '—'; return; }
   $('tickA').textContent = fmt(S.dates[0]);
   $('tickB').textContent = fmt(S.dates[Math.floor(n/2)]);
@@ -1262,6 +1264,20 @@ async function loadPeriodInner(mode){
 
   HPPS.forEach(h => hppRowSet(h.id, 'loading', '…'));
   setStatus(`<span class="warn">загрузка</span> · ${mode}`);
+
+  if (mode === 'archive'){
+    const h = HPPS.find(station => station.id === 'pero');
+    const archive = window.PEROVKA_OBSERVATIONS;
+    const time = dayRange(archive.start, archive.end);
+    setStationSeries(h, mode, {hydro:{time, q:archive.q}, clim:null}, 'archive');
+    HPPS.forEach(station => hppRowSet(station.id, station === h ? 'api' : '', capLabel(station)));
+    syncAxis(mode);
+    recompute();
+    await selectHPP(h.id, false);
+    render();
+    setStatus('Архив Перовки · пост 72007 · 2008–2012');
+    return;
+  }
 
   /* 1. Мгновенно показываем всё, что есть в кэше */
   let fromCache = 0;
@@ -2097,14 +2113,16 @@ function buildUI(){
     const isRelease = S.scenario === 'release';
     document.querySelectorAll('.hppItem').forEach(el => {
       const isPero = el.dataset.id === 'pero';
-      const off = isRelease && !isPero;
+      const off = (isRelease || S.mode === 'archive') && !isPero;
       el.classList.toggle('disabled', off);
       el.disabled = off;                    // вместо танца со style.opacity/pointerEvents
-      el.title = off ? 'Сценарий сброса активен только для Перовской МГЭС' : '';
+      el.title = off ? (S.mode === 'archive' ? 'Архив расхода доступен для Перовки'
+        : 'Сценарий сброса активен только для Перовской МГЭС') : '';
     });
     /* Сценарии: при сбросе доступны только Норма, Сброс и Сброс настроек */
     document.querySelectorAll('.scenBtn').forEach(b => {
-      const off = isRelease && b.dataset.scen !== 'normal' && b.dataset.scen !== 'reset' && b.dataset.scen !== 'release';
+      const off = (S.mode === 'archive' && ['dam_break', 'release'].includes(b.dataset.scen)) ||
+        isRelease && b.dataset.scen !== 'normal' && b.dataset.scen !== 'reset' && b.dataset.scen !== 'release';
       b.disabled = off;
       b.setAttribute('aria-pressed', b.classList.contains('active') ? 'true' : 'false');
     });
@@ -2324,7 +2342,7 @@ function popupHTML(h, r, i, col){
   const overtop = r.level[i] > h.nmu - 0.15;
   const lf = r.lf[i] * 100;
   const src = S.sources[h.id];
-  const srcLabel = src==='api'?'🟢 онлайн':src==='cache'?'🟡 кэш':'🔴 офлайн';
+  const srcLabel = src==='archive'?'Пост 72007 · архив':src==='api'?'🟢 онлайн':src==='cache'?'🟡 кэш':'🔴 офлайн';
   const status = isBroken ? '<div style="color:#ff6b6b;font-weight:700;margin-bottom:6px">💥 ПЛОТИНА РАЗРУШЕНА</div>'
               : overtop ? '<div style="color:#ff6b6b;font-weight:700;margin-bottom:6px">⚠ КРИТИЧЕСКИЙ УРОВЕНЬ</div>' : '';
   return `<h4>${h.name}</h4>
@@ -2345,7 +2363,7 @@ function popupHTML(h, r, i, col){
    ============================================================ */
 async function selectHPP(id, fromList){
   /* При активном сценарии сброса переключение доступно только на Перовскую */
-  if (S.scenario === 'release' && id !== 'pero') return;
+  if ((S.scenario === 'release' || S.mode === 'archive') && id !== 'pero') return;
   S.selected = id;
   S.lastChartUpdate = -Infinity;
   const h = HPPS.find(x => x.id === id);
@@ -2436,6 +2454,35 @@ function comparisonHTML(h, result, i){
   </section>`;
 }
 
+const sensitivityCache = new WeakMap();
+
+function sensitivityHTML(h, i){
+  const scenario = S.scenario;
+  if (h.id === 'pero' || !['normal', 'flood', 'drought'].includes(scenario)) return '';
+  const data = S.cache[S.mode]?.[h.id];
+  if (!data) return '';
+  let cache = sensitivityCache.get(data);
+  if (!cache){ cache = {}; sensitivityCache.set(data, cache); }
+  const cases = cache[scenario] ??= [-1, 0, 1].map(direction => {
+    const usefulVolume = h.usefulVolume * (1 + direction * 0.2);
+    const station = {...h, head:h.head * (1 + direction * 0.1), usefulVolume,
+      totalVolume:h.totalVolume - h.usefulVolume + usefulVolume};
+    const q = data.hydro.q.map((value, k) =>
+      (value || 0) * (1 + direction * 0.2) * scenarioFactor(h, data.hydro.time[k], scenario));
+    const result = simulate(station, {...data.hydro, q}, data.clim);
+    return applyReservoirScenario(result, station, data.hydro.time, scenario);
+  });
+  const metrics = [['Уровень', 'level', 'м'], ['Расход через створ', 'flow', 'м³/с']];
+  if (!h.notHPP) metrics.push(['Мощность', 'power', 'МВт']);
+  return `<details class="scenario-deltas"${$('details').querySelector('details.scenario-deltas[open]') ? ' open' : ''}><summary>Диапазон по допущениям</summary>
+    <p>Три варианта: базовый, пониженный и повышенный. Приток и полезный объём изменены на ±20%, напор на ±10%. Это чувствительность на выбранную дату.</p>
+    ${metrics.map(([label, key, unit]) => {
+      const values = cases.map(result => result[key][i]);
+      return `<div class="kv"><span>${label}</span><span>${fmtNum(Math.min(...values), 3)}–${fmtNum(Math.max(...values), 3)} ${unit}</span></div>`;
+    }).join('')}
+  </details>`;
+}
+
 function detailsHTML(h){
   const r = S.results[h.id];
   const i = ki(h);
@@ -2443,7 +2490,7 @@ function detailsHTML(h){
   const isBroken = (S.scenario === 'dam_break' && S.selected === h.id);
   const overtop = r.level[i] > h.nmu - 0.15;
   const src = S.sources[h.id];
-  const srcLabel = src==='api'?'<span style="color:#3ddc84">🟢 свежие данные</span>'
+  const srcLabel = src==='archive'?'Архив поста 72007 (2008–2012)':src==='api'?'<span style="color:#3ddc84">🟢 свежие данные</span>'
     : src==='cache'?'<span style="color:#ffb02e">🟡 из кэша</span>'
     : '<span style="color:#ff6b6b">🔴 офлайн-режим</span>';
   const wp = getWaveParams(h);
@@ -2496,7 +2543,9 @@ function detailsHTML(h){
      МОДЕЛЬ (CAMS), а не створ у плотины. Для прудов 0,1-0,6 МВт это
      видно глазами — молча приписывать ряду статус «расход реки» нельзя. */
   const meta = (S.cache[S.mode]?.[h.id] || {}).meta;
-  const prov = meta && meta.latitude != null
+  const prov = S.mode === 'archive'
+    ? 'Расход поста подан на вход модели без пересчёта между створами. Уровень поста указан над его нулём. Для водного баланса приняты 0 мм осадков и 8 °C.'
+    : meta && meta.latitude != null
     ? `ряд: Open-Meteo flood${meta.model ? ' ('+meta.model+')' : ''}, ячейка сетки ${fmtNum(meta.latitude,3)}, ${fmtNum(meta.longitude,3)}${meta.grid_code ? ' · ' + meta.grid_code + '°' : ''}`
     : (S.mode === 'climate' ? 'ряд: ' + ((meta && meta.model) || 'CMIP6 ens-mean SSP5-8.5') + ', шаг — месяц'
                             : 'ряд: локальная синтетика (офлайн-фолбэк), шаг — сутки');
@@ -2517,8 +2566,11 @@ function detailsHTML(h){
   <div class="kv"><span>НПУ / УМО</span><span>${fmtNum(h.nmu,1)} / ${fmtNum(h.umo,1)} м</span></div>
   <div class="kv"><span>Дата ряда</span><span>${fmtDateRu(S.dates[S.idx])}</span></div>
   <div class="kv ${overtop?'danger':''}"><span>Текущий уровень</span><span>${fmtNum(r.level[i],2)} м</span></div>
+  ${S.mode === 'archive' ? `<div class="kv"><span>Расход на посту</span><span>${fmtNum(window.PEROVKA_OBSERVATIONS.q[i],2)} м³/с</span></div>
+  <div class="kv"><span>Уровень над нулём поста</span><span>${fmtNum(window.PEROVKA_OBSERVATIONS.stageCm[i],0)} см</span></div>` : ''}
   ${waterRows}
   ${comparisonHTML(h, r, i)}
+  ${sensitivityHTML(h, i)}
   <div class="kv ${overtop?'danger':''}"><span>Текущая мощность</span><span>${h.notHPP ? '—' : fmtMW(r.power[i])}</span></div>
   <div class="kv"><span>Выработка за период</span><span>${fmtEnergyKWh(r.kwh)}</span></div>
   <div style="margin-top:8px;padding:8px 10px;background:rgba(255,59,59,.08);border:1px solid rgba(255,59,59,.25);border-radius:8px;font-size:11px;line-height:1.5">

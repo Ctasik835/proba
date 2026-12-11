@@ -1,6 +1,6 @@
 /* Кэш рядов по режимам и станциям. */
 window.PeriodCache = (() => {
-  const CACHE_KEY = 'ges_cache_v19';
+  const CACHE_KEY = 'ges_cache_v20';
   const TTL = { history:12*3600*1000, forecast:30*60*1000, climate:7*24*3600*1000 };
 
   /* localStorage читаем/парсим ОДИН раз и держим снимок в памяти: раньше
@@ -63,7 +63,7 @@ window.PeriodCache = (() => {
   }
   function compressData(data){
     return {
-      hydro: { time: data.hydro.time, q: data.hydro.q.map(v => v==null?null:Math.round(v)) },
+      hydro: { ...data.hydro },
       clim: { time: data.clim.time,
         t: data.clim.t.map(v => v==null?null:Math.round(v*10)/10),
         p: data.clim.p.map(v => v==null?null:Math.round(v*10)/10) },

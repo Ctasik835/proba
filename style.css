@@ -27,6 +27,7 @@ html,body{height:100%;margin:0;font-family:'Segoe UI',Roboto,system-ui,sans-seri
   border-radius:12px;display:flex;padding:5px;gap:4px;box-shadow:0 8px 28px rgba(0,0,0,.5)}
 #modeTabs button{background:transparent;color:var(--dim);border:0;cursor:pointer;
   padding:8px 14px;border-radius:8px;font-size:12px;font-weight:500;font-family:inherit}
+@media(max-width:520px){#modeTabs button{padding-inline:6px}}
 #modeTabs button.active{background:rgba(49,201,255,.18);color:var(--acc);font-weight:600}
 
 #sidebar{position:absolute;top:64px;left:12px;height:min(360px, calc(50vh - 40px));min-height:180px;width:var(--default-rail);z-index:1000;
