@@ -1858,12 +1858,18 @@ function animateFloodFront(course, distances, frames, stepMeters, gen, {duration
     pause();
     draw();
   };
+  const notice = $('scenarioNotice');
+  const banner = $('alertBanner');
   S.damBreak.stopPlayback = () => {
     pause();
     controls.hidden = true;
+    banner.removeAttribute('title');
+    resetWindowGeometry(notice);
     play.onclick = replay.onclick = seek.oninput = null;
   };
   controls.hidden = false;
+  if (!NARROW()) banner.title = 'Перетащите заголовок, чтобы переместить панель · двойной клик возвращает её на место';
+  restoreWindowPosition('scenarioNotice', readLayout().scenarioNotice);
   draw();
   if (REDUCED_MOTION) pause();
   else resume();
@@ -2771,7 +2777,7 @@ function setStationPanel(id, on, remember = true){
 
 const LAYOUT_KEY = 'ges_layout_v1';
 /* окна, помнящие своё место; statusBar — только позицию (см. moveOnly) */
-const WINDOWS = ['sidebar', 'detailsPanel', 'chartPanel', 'statusBar'];
+const WINDOWS = ['sidebar', 'detailsPanel', 'chartPanel', 'statusBar', 'scenarioNotice'];
 const NARROW = () => window.matchMedia && window.matchMedia('(max-width:900px)').matches;
 
 function saveLayout(id, box){
@@ -2932,18 +2938,19 @@ function makeResizable(id, minW = 220, minH = 150){
   });
 }
 
+function restoreWindowPosition(id, box){
+  const el = $(id);
+  if (NARROW()){
+    resetWindowGeometry(el);
+    return;
+  }
+  if (!box || (id === 'scenarioNotice' && $('floodPlayback').hidden)) return;
+  applyLayout(el, clampBox(el, box));
+}
+
 function restoreWindows(){
   const saved = readLayout();
-  WINDOWS.forEach(id => {
-    const el = $(id);
-    if (!el) return;
-    if (NARROW()){
-      resetWindowGeometry(el);
-      return;
-    }
-    const box = saved[id];
-    if (box) applyLayout(el, clampBox(el, box));
-  });
+  for (const id of WINDOWS) restoreWindowPosition(id, saved[id]);
 }
 
 function makeWindowsDraggable(){
@@ -2957,6 +2964,7 @@ function makeWindowsDraggable(){
   makeResizable('chartPanel', 280, 180);
   /* статус-окно: двигаем, но не ресайзим (moveOnly) — размер у него по тексту */
   makeDraggable('statusBar', null, { moveOnly:true });
+  makeDraggable('scenarioNotice', '#alertBanner', { moveOnly:true });
   /* смена размера окна / поворот телефона — пересобрать раскладку */
   let t = 0, narrow = NARROW();
   window.addEventListener('resize', () => {

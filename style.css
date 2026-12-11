@@ -152,13 +152,17 @@ input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:4px}
 #chartPanel canvas{display:block;width:100%!important;height:100%!important}
 .chart-label{font-size:10px;color:#6d8199;margin:0 0 2px 4px}
 
-#scenarioNotice{position:absolute;top:110px;left:50%;transform:translateX(-50%);z-index:1500;
+#scenarioNotice{position:absolute;top:110px;left:0;right:0;margin-inline:auto;z-index:1500;
   width:max-content;max-width:min(760px,92vw);pointer-events:none}
 #alertBanner{
   background:rgba(255,59,59,.94);color:#fff;padding:10px 22px;border-radius:10px;
   font-size:13px;font-weight:600;display:none;box-shadow:0 8px 32px rgba(255,59,59,.5);
   max-width:min(760px,92vw);text-align:center}
 #alertBanner.show{display:block}
+@media(min-width:901px){
+  #scenarioNotice:has(#floodPlayback:not([hidden])) #alertBanner{
+    pointer-events:auto;cursor:move;user-select:none;touch-action:none}
+}
 #floodPlayback{min-width:min(270px, 85vw);margin:7px auto 0;padding:8px 12px;width:max-content;
   max-width:100%;border:1px solid var(--line);border-radius:10px;background:var(--panel);
   font-size:12px;pointer-events:auto}
