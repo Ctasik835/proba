@@ -447,6 +447,16 @@ const zone = breakPolygons.find(({ options }) => options?.color === '#ff9400')?.
 const front = breakMarkers.find(({ options }) => options?.fillColor === '#ba2b36');
 check('прорыв: заполненная зона затопления появилась сразу',
   !!zone && zone.options.fillOpacity > 0.5 && !zone.options.dashArray && !!zone._map);
+if (zone?._map){
+  const floodMap = zone._map;
+  const zoom = floodMap.getZoom();
+  const outline = JSON.stringify(zone.getLatLngs());
+  floodMap.setZoom(zoom - 2, {animate:false});
+  const zoomChanged = floodMap.getZoom() !== zoom;
+  check('прорыв: масштаб не меняет координаты зоны',
+    zoomChanged && JSON.stringify(zone.getLatLngs()) === outline);
+  floodMap.setZoom(zoom, {animate:false});
+}
 check('прорыв: точка движется отдельно от заливки',
   !!front?.marker._map && !front.point.equals(front.marker.getLatLng()) &&
   !breakPolygons.some(({ options }) => options?.fillColor === '#ff5a5a'));

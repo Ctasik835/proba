@@ -202,25 +202,6 @@ function panToStation(h, zoom){
   else map.flyToBounds(bnds, Object.assign({ duration: 0.7 }, opts));
 }
 
-/* Минимальная ЭКРАННАЯ ширина волны/зоны: на обзорном масштабе (z≈8-10,
-   ~450 м/пикс) реальная лента 100-500 м тоньше пикселя и невидима. */
-function visWidths(w, floor){
-  const out = new Float32Array(w.length);
-  for (let k = 0; k < w.length; k++) out[k] = w[k] > 1 ? Math.max(w[k], floor) : 0;
-  return out;
-}
-/* Пол «минимальной видимой ширины» привязан к масштабу. Раньше это было
-   плоское h.visMinW (22 м у Роккаланмяки, 500 м по умолчанию) — на обзоре
-   оправданное, но на крупном плане (z≥15, ~1 м/пикс) оно превращало ручеёк
-   в 200-метровый прямоугольник через поля: волна «рисовалась не по реке».
-   Теперь пол = ~3 пикселя текущего зума, но не больше visMinW станции. */
-function visFloor(h, pixels = 3){
-  const cap = (h.visMinW || 500) * pixels / 3;
-  const z = map.getZoom();
-  const mPerPx = 156543.03392 * Math.abs(Math.cos(((h.lat || 60) * Math.PI) / 180)) / Math.pow(2, z);
-  return Math.min(cap, Math.max(6, pixels * mPerPx));
-}
-
 /* ============================================================
    СОСТОЯНИЕ
    ============================================================ */
@@ -1773,18 +1754,13 @@ async function startDamBreak(){
       while (m < course.length && sim.cum[m] <= sEnd) m++;
       const pts = course.slice(0, m), cum = sim.cum.slice(0, m);
       if (cum[cum.length - 1] < sEnd){ pts.push(sim.line[uptoCell]); cum.push(sEnd); }
-      return { pts, w: visWidths(widthsAlong(cum, widthsCell, sim.ds), visFloor(h, 12)) };
+      return { pts, w: widthsAlong(cum, widthsCell, sim.ds) };
     }
-    const footPoints = () => {
-      const band = bandOnCourse(sim.maxW, maxK);
-      return makeBandPolygon(band.pts, band.w, h.lat);
-    };
-
-    const points = footPoints();
-    const footPoly = showFloodZone(h, course, points, Math.min(sim.L, maxK * sim.ds),
+    const band = bandOnCourse(sim.maxW, maxK);
+    const points = makeBandPolygon(band.pts, band.w, h.lat);
+    showFloodZone(h, course, points, Math.min(sim.L, maxK * sim.ds),
       `Расчёт: ${fmtNum(sim.simT/3600,1)} ч · ${sim.physInfo}`, gen);
     animateFloodFront(course, sim.cum, sim.frames, sim.ds, gen);
-    if (footPoly) S.damBreak.redrawBand = () => footPoly.setLatLngs(footPoints());
     return;
   }
 
@@ -1850,10 +1826,9 @@ function showFloodZone(h, course, points, length, info, gen){
     S.damBreakPop = openPopAt([h.lat, h.lon],
       `<b style="color:#ff5a5a">💥 ПЛОТИНА РАЗРУШЕНА</b><br>
         Схематичная зона затопления: <b>${reach} км</b> вниз по руслу<br>
-        <span style="color:#8ba0b6;font-size:10px">${info}<br>На обзорном масштабе заливка расширена для читаемости.</span>`,
+        <span style="color:#8ba0b6;font-size:10px">${info}</span>`,
       { maxWidth:300 }, popSideForFlow(h, course));
   }, 500);
-  return polygon;
 }
 
 function stopDamBreak(){
@@ -2725,7 +2700,7 @@ function clampBox(el, box){
     top:  Math.max(8 - h * 0.5, Math.min(box.top,  H - 24))
   };
 }
-function applyLayout(id, el, box){
+function applyLayout(el, box){
   el.style.position = 'absolute';
   el.style.right = 'auto'; el.style.bottom = 'auto';
   el.style.left = Math.round(box.left) + 'px';
@@ -2738,8 +2713,6 @@ function applyLayout(id, el, box){
   }
   el.style.width = Math.round(box.w) + 'px';
   el.style.height = Math.round(box.h) + 'px';
-  /* таймлайн подстроен под ширину сайдбара через CSS-переменную */
-  if (id === 'sidebar') document.documentElement.style.setProperty('--rail', Math.round(box.w) + 'px');
 }
 
 const isButton = el => !!(el && el.closest && el.closest('button'));
@@ -2780,7 +2753,7 @@ function makeDraggable(id, handleSelector, opts){
       const box = el.getBoundingClientRect();
       const c = clampBox(el, { left: box.left, top: box.top, w: box.width, h: box.height,
                                 moveOnly: !!o.moveOnly });
-      applyLayout(id, el, c);
+      applyLayout(el, c);
       saveLayout(id, c);
     };
     handle.addEventListener('pointermove', move);
@@ -2794,7 +2767,6 @@ function makeDraggable(id, handleSelector, opts){
     clearLayout(id);
     el.style.position = ''; el.style.left = ''; el.style.top = '';
     el.style.width = ''; el.style.height = ''; el.style.right = ''; el.style.bottom = '';
-    if (id === 'sidebar') document.documentElement.style.removeProperty('--rail');
     if (S.chartPower) S.chartPower.resize();
     if (S.chartLevel) S.chartLevel.resize();
   });
@@ -2822,7 +2794,7 @@ function makeResizable(id, minW = 220, minH = 150){
         if (pos.includes('l')) { width = Math.max(minW, r.width - dx); left = r.right - width; }
         if (pos.includes('b')) height = Math.max(minH, r.height + dy);
         if (pos.includes('t')) { height = Math.max(minH, r.height - dy); top = r.bottom - height; }
-        applyLayout(id, el, { left, top, w: width, h: height });
+        applyLayout(el, { left, top, w: width, h: height });
         if (S.chartPower) S.chartPower.resize();
         if (S.chartLevel) S.chartLevel.resize();
       };
@@ -2831,7 +2803,7 @@ function makeResizable(id, minW = 220, minH = 150){
         grip.removeEventListener('pointerup', up);
         const box = el.getBoundingClientRect();
         const c = clampBox(el, { left: box.left, top: box.top, w: box.width, h: box.height });
-        applyLayout(id, el, c);
+        applyLayout(el, c);
         saveLayout(id, c);
       };
       grip.addEventListener('pointermove', move);
@@ -2851,7 +2823,7 @@ function restoreWindows(){
       return;
     }
     const box = saved[id];
-    if (box) applyLayout(id, el, clampBox(el, box));
+    if (box) applyLayout(el, clampBox(el, box));
   });
 }
 
@@ -2867,9 +2839,6 @@ function makeWindowsDraggable(){
   makeDraggable('statusBar', null, { moveOnly:true });
   /* смена размера окна / поворот телефона — пересобрать раскладку */
   let t = 0, narrow = NARROW();
-  /* масштаб поменялся — лента прорыва пересчитывается (её пол видимости
-     привязан к зуму); без этого контур зоны остаётся «с того» масштаба */
-  map.on('zoomend', () => { if (S.damBreak && S.damBreak.redrawBand) S.damBreak.redrawBand(); });
   window.addEventListener('resize', () => {
     clearTimeout(t);
     t = setTimeout(() => {

@@ -1,7 +1,7 @@
 :root{
   --bg:#0d1117;--panel:rgba(16,22,30,.92);--panel2:rgba(22,30,40,.95);
   --line:#2a3644;--txt:#dbe6f2;--dim:#8ba0b6;--acc:#31c9ff;
-  --rail:330px;            /* ширина боковой панели (использует #timeline) */
+  --default-rail:330px;            /* стандартная ширина окон и отступ временной шкалы */
 }
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;font-family:'Segoe UI',Roboto,system-ui,sans-serif;
@@ -29,7 +29,7 @@ html,body{height:100%;margin:0;font-family:'Segoe UI',Roboto,system-ui,sans-seri
   padding:8px 14px;border-radius:8px;font-size:12px;font-weight:500;font-family:inherit}
 #modeTabs button.active{background:rgba(49,201,255,.18);color:var(--acc);font-weight:600}
 
-#sidebar{position:absolute;top:64px;left:12px;height:min(360px, calc(50vh - 40px));min-height:180px;width:var(--rail);z-index:1000;
+#sidebar{position:absolute;top:64px;left:12px;height:min(360px, calc(50vh - 40px));min-height:180px;width:var(--default-rail);z-index:1000;
   background:var(--panel);backdrop-filter:blur(10px);border:1px solid var(--line);
   border-radius:12px;display:flex;flex-direction:column;overflow:hidden;
   box-shadow:0 8px 28px rgba(0,0,0,.5)}
@@ -72,7 +72,7 @@ html,body{height:100%;margin:0;font-family:'Segoe UI',Roboto,system-ui,sans-seri
 #legend .lgItem i{width:8px;height:8px;border-radius:50%;display:inline-block}
 
 #detailsPanel{position:absolute;top:calc(64px + max(180px, min(360px, 50vh - 40px)) + 10px);
-  bottom:100px;left:12px;width:var(--rail);z-index:1000;min-height:90px;display:flex;flex-direction:column;
+  bottom:100px;left:12px;width:var(--default-rail);z-index:1000;min-height:90px;display:flex;flex-direction:column;
   background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;
   box-shadow:0 8px 28px rgba(0,0,0,.5)}
 #sidebar[hidden],#detailsPanel[hidden]{display:none}
@@ -98,7 +98,7 @@ html,body{height:100%;margin:0;font-family:'Segoe UI',Roboto,system-ui,sans-seri
   border-radius:8px;color:var(--acc);cursor:pointer}
 .popMore:hover{background:rgba(49,201,255,.24)}
 
-#timeline{position:absolute;left:calc(var(--rail) + 24px);right:12px;bottom:12px;height:76px;
+#timeline{position:absolute;left:calc(var(--default-rail) + 24px);right:12px;bottom:12px;height:76px;
   z-index:1000;background:var(--panel);backdrop-filter:blur(10px);border:1px solid var(--line);
   border-radius:12px;display:flex;align-items:center;gap:14px;padding:0 18px;
   box-shadow:0 8px 28px rgba(0,0,0,.5)}
@@ -220,7 +220,7 @@ input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:4px}
 .leaflet-container{font-family:inherit}
 
 @media(max-width:1280px){
-  :root{--rail:300px}
+  :root{--default-rail:300px}
   #chartPanel{width:390px}
 }
 /* узкие экраны: панели не выбрасываются из DOM, а складываются в ящики */

@@ -660,19 +660,6 @@ test('лента прорыва идёт по руслу, а не по спря�
   assert.ok(pulled[cum.length-1] > ramp[N] * 0.5, 'хвост ряда ширин потерялся');
 });
 
-test('«экранина» минимальная ширина ленты зависит от масштаба', () => {
-  const src = grabFn('visFloor');
-  assert.match(src, /map\.getZoom\(\)/, 'пол не привязан к зуму — на крупном плане он снова раздует ручеёк в прямоугольник');
-  assert.match(src, /Math\.min\(cap,/, 'пол обязан быть не больше visMinW станции');
-  const f = new Function('h', 'map', src + '\nreturn visFloor(h);');
-  const h = { visMinW: 22, lat: 60.2913 };
-  const z16 = f(h, { getZoom: () => 16 });
-  const z9 = f(h, { getZoom: () => 9 });
-  assert.ok(z16 < 10, 'на z16 пол должен быть порядка метров, получили ' + z16);
-  assert.equal(z9, 22, 'на обзоре пол = visMinW станции, получили ' + z9);
-  assert.ok(f({ lat: 60 }, { getZoom: () => 3 }) <= 500, 'без visMinW — не больше прежних 500 м');
-});
-
 test('зеркало в «норме» подключено к перерасчёту и объяснено в карточке', () => {
   const i = app.indexOf('function recompute(){');
   const block = app.slice(i, app.indexOf('\n}\n', i));
@@ -688,8 +675,6 @@ test('зеркало в «норме» подключено к перерасч�
   assert.ok(!/makeBandPolygon\(\s*chaikinSmooth\(sim\.line/.test(app),
     'прежнее «лента по сетке расчёта» вернулось');
   assert.match(app, /return \{ line, ds, N, L, cum, course, frames/, 'simulateDamBreak не отдаёт геометрию русла');
-  assert.match(app, /map\.on\('zoomend', \(\) => \{ if \(S\.damBreak && S\.damBreak\.redrawBand\)/,
-    'смена масштаба не перекладывает ленту — пол видимости останется «с того» зума');
   /* Chaikin теперь внутри makeBandPolygon: двойное сглаживание убираем */
   assert.ok(!/chaikinSmooth\(course, 2\)/.test(app), 'makeFloodFootprint по-прежнему сглаживает заранее — лента сгладится дважды');
 });
