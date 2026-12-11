@@ -83,7 +83,8 @@ html,body{height:100%;margin:0;font-family:'Segoe UI',Roboto,system-ui,sans-seri
 .station-panel-show{position:absolute;left:12px;z-index:1000;font-size:12px}
 #sidebarShowBtn{top:64px}
 #detailsShowBtn{top:104px}
-#sidebar:not([hidden]) ~ #detailsShowBtn{top:calc(74px + max(180px, min(360px, 50vh - 40px)))}
+#sidebar .station-panel-head{flex-wrap:wrap}
+#sidebar .station-panel-show{position:static;margin-left:auto;text-transform:none}
 #sidebar[hidden] ~ #detailsPanel{top:104px}
 #details{padding:10px 14px 14px;font-size:12px;flex:1;min-height:0;
   overflow-y:auto;scrollbar-width:thin}

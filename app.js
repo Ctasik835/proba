@@ -2639,6 +2639,7 @@ function setStationPanel(id, on, remember = true){
   const show = $(id === 'sidebar' ? 'sidebarShowBtn' : 'detailsShowBtn');
   const hide = $(id === 'sidebar' ? 'sidebarHideBtn' : 'detailsHideBtn');
   const active = document.activeElement;
+  const hadFocus = panel.contains(active);
   if (on && NARROW()){
     const [other] = STATION_PANELS.find(([panelId]) => panelId !== id);
     if (stationPanelVisible(other)) setStationPanel(other, false, false);
@@ -2646,11 +2647,16 @@ function setStationPanel(id, on, remember = true){
   }
   panel.hidden = !on;
   panel.classList.toggle('open', on);
+  if (id === 'sidebar'){
+    const detailsShow = $('detailsShowBtn');
+    if (on) hide.before(detailsShow);
+    else show.after(detailsShow);
+  }
   show.hidden = on;
   toggle.classList.toggle('on', on);
   toggle.setAttribute('aria-expanded', String(on));
   show.setAttribute('aria-expanded', String(on));
-  if (!on && panel.contains(active)) (NARROW() ? toggle : show).focus();
+  if (!on && hadFocus) (NARROW() ? toggle : show).focus();
   if (on && active === show) hide.focus();
   if (remember){
     try { localStorage.setItem('ges_panel_' + id, on ? '1' : '0'); } catch {}
