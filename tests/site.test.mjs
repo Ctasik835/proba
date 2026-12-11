@@ -457,22 +457,16 @@ test('окно прорыва ставится ПРОТИВ хода воды, �
   assert.match(body, /placePopupAt\(pop, side\)/, 'смещение не применяется');
   assert.match(body, /requestAnimationFrame\(\(\) => placePopupAt\(pop, side\)\)/,
     'нет перемера после вёрстки контента — размеры окна станут известны позже');
-  assert.equal(app.split('openPopAt([h.lat, h.lon]').length - 1, 3,
-    'окна прорыва (2) и сброса (1) должны открываться через openPopAt');
-  assert.equal(app.split('popSideForFlow(h, course)').length - 1, 3,
-    'оба сценария прорыва обязаны спрашивать направление у курса волны (плюс само определение)');
+  const zone = app.slice(app.indexOf('function showFloodZone'), app.indexOf('function stopDamBreak'));
+  assert.match(zone, /openPopAt\(\[h.lat, h.lon\]/, 'окно зоны открывается через openPopAt');
+  assert.match(zone, /popSideForFlow\(h, course\)/, 'сторона окна зависит от направления русла');
   assert.ok(!/className:\s*'breakPop'/.test(app),
     'остался L.popup без класса стороны — такое окно сядет на русло');
 
   /* закрытие по выключению + отмена отложенного открытия по номеру прогона */
   const st = app.slice(app.indexOf('function stopDamBreak'));
   assert.match(st.slice(0, 700), /map\.closePopup\(S\.damBreakPop\)/, 'stopDamBreak не закрывает окно');
-  assert.equal(app.split('if (S.damBreakGen !== gen) return;').length - 1, 2,
-    'отложенное окно (400–500 мс) обязано проверять номер прогона');
-  const fi = app.indexOf('function finishBreak');
-  assert.ok(fi > 0, 'finishBreak не найден');
-  assert.ok(!/damBreakPop/.test(app.slice(fi, app.indexOf('\n    }', fi))),
-    'finishBreak закрывает окно прорыва — сразу после анимации карта останется без подписи');
+  assert.match(zone, /if \(S\.damBreakGen !== gen\) return;/, 'отложенное окно проверяет номер прогона');
 
   /* сторона — чистая функция: проверяем таблицей направлений на живом коде */
   const src = app.slice(app.indexOf('const POPUP_GAP_ABOVE'), app.indexOf('function placePopupAt'));

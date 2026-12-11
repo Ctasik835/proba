@@ -410,25 +410,31 @@ const popups = [];
 }
 
 /* ---------- прорыв ---------- */
+const breakPolygons = [];
+const breakMarkers = [];
+const origPolygon = window.L.polygon;
+const origCircleMarker = window.L.circleMarker;
+window.L.polygon = function(points, options) {
+  const polygon = origPolygon.apply(this, arguments);
+  breakPolygons.push({ polygon, options });
+  return polygon;
+};
+window.L.circleMarker = function(point, options) {
+  breakMarkers.push(options);
+  return origCircleMarker.apply(this, arguments);
+};
 click(q('.scenBtn[data-scen="dam_break"]'));
 await wait(2500);
-check('прорыв: слой волны добавлен на карту',
-  qa('#map .leaflet-overlay-pane path').length + qa('#map canvas').length > 0,
-  'слоёв в overlay: ' + (qa('#map .leaflet-overlay-pane path').length + qa('#map canvas').length));
-check('прорыв: полигон реально отрисован (setLatLngs → контекст)',
-  (window.__opsBy.lineTo || 0) > 20, 'lineTo всего: ' + (window.__opsBy.lineTo || 0));
-check('прорыв: баннер с фронтом', /ПРОРЫВ/.test(q('#alertBanner').textContent) && !/NaN/.test(q('#alertBanner').textContent),
-  q('#alertBanner').textContent.slice(0, 70).replace(/\s+/g, ' '));
-if (REDUCE){
-  check('прорыв (reduced motion): показан сразу полный охват, без анимации',
-    /t\+\d+ч/.test(q('#alertBanner').textContent), q('#alertBanner').textContent.slice(0, 40).replace(/\s+/g, ' '));
-} else {
-  const ops0 = window.__ops, t1 = q('#alertBanner').textContent;
-  await wait(1600);
-  check('прорыв: кадры волны идут (анимация, а не статичная карта)',
-    window.__ops > ops0 && q('#alertBanner').textContent !== t1,
-    'ops: ' + ops0 + ' → ' + window.__ops + ' · ' + q('#alertBanner').textContent.slice(0, 32).replace(/\s+/g, ' '));
-}
+window.L.polygon = origPolygon;
+window.L.circleMarker = origCircleMarker;
+const zone = breakPolygons.find(({ options }) => options?.color === '#ff9400')?.polygon;
+check('прорыв: заполненная зона затопления появилась сразу',
+  !!zone && zone.options.fillOpacity > 0.3 && !!zone._map);
+check('прорыв: отдельный полигон и маркер фронта не рисуются',
+  !breakPolygons.some(({ options }) => options?.fill === '#ff5a5a' || options?.fillColor === '#ff5a5a') &&
+  !breakMarkers.some(options => options?.fillColor === '#ff5a5a'));
+check('прорыв: баннер описывает зону затопления',
+  /зона затопления/.test(q('#alertBanner').textContent) && !/NaN/.test(q('#alertBanner').textContent));
 {
   await wait(700);                     /* окно прорыва открывается по таймеру (500 мс) */
   const pop = popups[popups.length - 1];
@@ -450,6 +456,7 @@ check('прорыв: без ошибок', errors.length === 0, errors.slice(0, 
 click(q('.scenBtn[data-scen="reset"]'));
 await wait(400);
 {
+  check('сброс убирает зону затопления', !!zone && !zone._map);
   /* поповер выбранной станции открыт легально — ищем именно окно прорыва */
   const pops = qa('#map .leaflet-popup').map(el => el.textContent);
   check('прорыв выключен: окно «ПЛОТИНА РАЗРУШЕНА» закрыто',
@@ -905,17 +912,9 @@ if (NARROW){
   click(q('.hppItem[data-id=\"rokk\"]'));
   await wait(900);
   click(q('.scenBtn[data-scen=\"dam_break\"]'));
-  /* зона затопления растёт вместе с фронтом: снимать «меандры» надо в конце
-     прогона, иначе в ленте всего пара сотен метров и они почти прямые */
-  await wait(11000);
+  await wait(1800);
   window.L.polygon = orig2;
-  const rings = polys2.filter(x => Array.isArray(x.ll) && x.ll.length > 30 &&
-    x.ll.every(pt => pt && isFinite(pt[0]) && isFinite(pt[1])));
-  /* финальная зона затопления (пунктир #ff9400) — она перерисовывается на весь
-     затопленный участок; полигон последнего кадра волны короткая, по ней про
-     меандры судить нельзя */
-  const foot = rings.filter(x => x.o.color === '#ff9400' && x.o.dashArray).pop();
-  const band = foot || rings[rings.length - 1];
+  const band = polys2.find(x => x.o.color === '#ff9400' && x.o.dashArray);
   const course = window.RIVER_COURSES.rokk;
   const lat = 60.2913, kx = 111320 * Math.cos(lat * Math.PI / 180);
   const toM = pt => [pt[1] * kx, pt[0] * 110574];
@@ -955,7 +954,7 @@ if (NARROW){
     const chord = xy.length > 2 ? Math.hypot(xy[0][0]-xy[half][0], xy[0][1]-xy[half][1]) : 1;
     check('лента следует меандрам, а не перерезает их хордой',
       !!band && chord > 0 && arc / chord > 1.02,
-      band ? (foot ? 'зона затопления' : 'кадр волны') + ' · путь по ленте ' + Math.round(arc) +
+      band ? 'зона затопления · путь по ленте ' + Math.round(arc) +
               ' м против хорды ' + Math.round(chord) + ' м · ×' + (arc / (chord || 1)).toFixed(3) +
               ' · вершин ' + band.ll.length : 'лента не найдена');
   }

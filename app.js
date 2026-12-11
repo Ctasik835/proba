@@ -72,7 +72,6 @@ const PRIORITY = ['krav','andr','pero','igla','rokk','alak'];
 const HISTORY_START = '2023-01-01';
 const CHART_WINDOW = 60;
 const CHART_THROTTLE_MS = 80;
-const SHOW_DECORATIVE_WAVE = false;   // декоративная волна (широкий коридор) отключена
 
 /* Шероховатость русла в 1D-модели прорыва. Единственное место, где она
    задаётся: подпись в паспорте станции берётся отсюда же, из-за чего
@@ -93,6 +92,10 @@ const WAVE_SCALE = 1.0;
    убирает префикс «🇺🇦 Leaflet», но СОХРАНЯЕТ копирайты OSM/OTM/Esri. */
 const map = L.map('map', { zoomControl:true, preferCanvas:true, attributionControl:false })
   .setView([60.62, 28.75], 9);
+// Отдельный слой управления поверх боковых панелей.
+const zoomButtons = map.zoomControl.getContainer();
+zoomButtons.classList.add('map-zoom-edge');
+document.body.appendChild(zoomButtons);
 L.control.attribution({ position:'bottomright', prefix:false }).addTo(map);
 /* Обязательная атрибутика по лицензии ODbL для контуров водохранилищ,
    русел и высот DEM — в README её мало, она должна быть на карте. */
@@ -112,7 +115,7 @@ baseLayers['⛰ Рельеф (OpenTopoMap)'].addTo(map);
 L.control.layers(baseLayers, null, { position:'topright' }).addTo(map);
 
 const layerRes     = L.layerGroup().addTo(map);
-const layerFloodZone = L.layerGroup().addTo(map); // зона затопления (под волной)
+const layerFloodZone = L.layerGroup().addTo(map);
 const layerFlood   = L.layerGroup().addTo(map);
 const layerMarkers = L.layerGroup().addTo(map);
 
@@ -1531,38 +1534,7 @@ function smoothRing(ring, iterations=1){
   return out;
 }
 
-function makeFloodWaveFromCourse(h, course, progress){
-  /* progress 0..1. Фронт движется вдоль реки с ПОСТОЯННОЙ скоростью (без
-     искусственных степенных искажений времени). Форма волны — как у реальной
-     волны прорыва: максимальная ширина у плотины (там продолжается истечение),
-     плавное сужение к фронту и острый «нос» у переднего края. В первые 10%
-     времени волна разгоняется (ramp), в последние ~22% — затухает (decay):
-     и ширина, и прозрачность спадают, вместо резкого исчезновения. */
-  if (progress <= 0.001) return null;
-  const params = getWaveParams(h);
-  const totalLen = courseLength(course);
-  const ramp  = Math.min(1, progress / 0.1);
-  const decay = progress > 0.78 ? Math.max(0, 1 - (progress - 0.78) / 0.22) : 1;
-  const frontLen = totalLen * Math.min(1, progress);
-  if (frontLen < 250) return null;
-  const trimmed = trimCourse(course, frontLen);
-  if (trimmed.length < 2) return null;
-  const n = trimmed.length;
-  const W = Math.min(params.maxWidth, 300) * ramp * (0.45 + 0.55 * decay);
-  const widths = trimmed.map((_, i) => {
-    const s = n > 1 ? i/(n-1) : 0;             // 0 — плотина, 1 — фронт
-    const taper = 1 - 0.6 * Math.pow(s, 0.85); // затухание к переднему краю
-    const snout = s > 0.88 ? 0.25 + 0.75*(1-s)/0.12 : 1; // острый нос
-    const startRamp = s < 0.04 ? 0.25 + 0.75*s/0.04 : 1; // сужение у плотины (без «воротника»)
-    return Math.max(10, W * taper * snout * startRamp);
-  });
-  const pts = makeBandPolygon(trimmed, widths, h.lat, 3);
-  return { pts, params, front: trimmed[n-1], decay };
-}
-
-/* Максимальный охват затопления: лента по ВСЕЙ достижимой части русла
-   без запуска/затухания — то, что волна в итоге зальёт. Рисуется один
-   раз под движущейся волной бледным слоем «зона затопления». */
+/* Приближённый контур затопления для русел без профиля высот. */
 function makeFloodFootprint(h, course){
   const params = getWaveParams(h);
   const trimmed = course;
@@ -1759,12 +1731,14 @@ async function startDamBreak(){
   const h = HPPS.find(x => x.id === S.selected);
   if (!h || !S.cache[S.mode]?.[h.id]){ showStatusMsg('Данные недоступны'); return; }
 
-  const params = getWaveParams(h);
+  stopDamBreak();
+  const gen = S.damBreakGen;
 
   if (!S.riverCourses[h.id]){
     showStatusMsg(`Загрузка русла ${h.river}…`);
     S.riverCourses[h.id] = await loadRiverCourse(h);
   }
+  if (S.damBreakGen !== gen || S.selected !== h.id) return;
   const course = S.riverCourses[h.id];
 
   if (!course || course.length < 3){
@@ -1772,14 +1746,12 @@ async function startDamBreak(){
     return;
   }
 
-  clear(layerFlood);
-  clear(layerFloodZone);
-
   /* ========= ФИЗИЧЕСКИЙ РЕЖИМ: расчёт прорыва по реальному профилю ======== */
   const elev = (typeof RIVER_ELEV !== 'undefined') ? RIVER_ELEV[h.id] : null;
   if (elev && elev.length >= 10){
     showStatusMsg('Расчёт прорыва по профилю DEM…');
     await sleep(30);
+    if (S.damBreakGen !== gen || S.selected !== h.id) return;
     const sim = simulateDamBreak(h, course, elev);
     if (!sim.frames.length){ showStatusMsg('Модель не дала волны'); return; }
 
@@ -1788,11 +1760,8 @@ async function startDamBreak(){
     let maxK = sim.N;
     while (maxK > 1 && sim.maxW[maxK] < 1) maxK--;
     maxK = Math.max(maxK, 2);
-    /* Ленту (и зону затопления, и каждый кадр) строим по ИСХОДНОМУ руслу, а не
-       по сетке расчёта: на 250-метровых ячейках излучины ручья спрямляются, и
-       лента шла через поля — ровно то, что было видно на Роккаланмяки. Ряд
-       ширин с расчётной сетки протягивается на геометрию по дуговой
-       координате (widthsAlong). */
+    /* Переносим максимальные ширины с расчётной сетки на исходное русло
+       по дуговой координате, чтобы контур сохранял излучины. */
     function bandOnCourse(widthsCell, uptoCell){
       const sEnd = Math.min(sim.L, uptoCell*sim.ds);
       let m = 1;
@@ -1806,154 +1775,48 @@ async function startDamBreak(){
       return makeBandPolygon(band.pts, band.w, h.lat);
     };
 
-    /* перенос и зум на зону прорыва, чтобы волну было видно */
-    const seg = sim.line.slice(0, maxK + 1);
-    const la = seg.map(p => p[0]), lo = seg.map(p => p[1]);
-    const bnds = [[Math.min(...la), Math.min(...lo)], [Math.max(...la), Math.max(...lo)]];
-    const pad  = { paddingTopLeft: [panelInsets().left + 10, 90], paddingBottomRight: [panelInsets().right + 10, 120] };
-    if (REDUCED_MOTION) map.fitBounds(bnds, pad);
-    else map.flyToBounds(bnds, Object.assign({ duration: 0.7 }, pad));
-    let footPoly = polyAdd(layerFloodZone, footPoints(), {
-      color:'#ff9400', weight:1.5, opacity:0.85, dash:true,
-      fill:'#ffa726', fillOpacity:0.20
-    });
-
-    const realDur = REDUCED_MOTION ? 1 : Math.min(60, Math.max(20, sim.simT / 240));
-    /* номер прогона: по нему отложенные окна понимают, что их уже отменили */
-    const gen = (S.damBreakGen = (S.damBreakGen || 0) + 1);
-    if (S.damBreakPop){ try { map.closePopup(S.damBreakPop); } catch(e){} S.damBreakPop = null; }
-    S.damBreak = { id:h.id, progress:0, start:performance.now(), duration: realDur, course,
-      /* «экранная» минимальная ширина ленты зависит от масштаба (visFloor) —
-         при смене зума пунктир зоны затопления перестраивается, иначе он
-         остаётся рассчитанным на том зуме, на котором сценарий включили */
-      redrawBand(){ if (footPoly) footPoly.setLatLngs(footPoints()); } };
-    $('alertBanner').classList.add('show');
-    recompute(); render();
-    $('details').innerHTML = detailsHTML(h);
-    /* простое окошко у плотины: только длина волны */
-    const waveKm = courseLength(sim.line.slice(0, maxK + 1)) / 1000;
-    setTimeout(() => {
-      if (S.damBreakGen !== gen) return;   /* прорыв уже выключили — окно не открываем */
-      S.damBreakPop = openPopAt([h.lat, h.lon],
-        `<b style="color:#ff5a5a">💥 ПЛОТИНА РАЗРУШЕНА</b><br>
-          Длина волны: <b>${fmtNum(waveKm,1)} км</b> · расчёт ${fmtNum(sim.simT/3600,1)} ч<br>
-          <span style="color:#8ba0b6;font-size:10px">${sim.physInfo}</span>`,
-        { maxWidth: 300 }, popSideForFlow(h, course));
-    }, 500);
-
-    /* Один полигон на всю анимацию: меняем только вершины (setLatLngs).
-       Прежний clear()+L.polygon() на каждый кадр плодил слой за слоем —
-       на 60 fps это заметная нагрузка на GC и на canvas-рендер Leaflet. */
-    let wavePoly = null, frontDot = null;
-    function drawFrame(fr){
-      const upto = Math.min(sim.N, Math.max(2, Math.round(fr.front)));
-      if (upto > 1){
-        const band = bandOnCourse(fr.w, upto);
-        const pts = makeBandPolygon(band.pts, band.w, h.lat);
-        const depth = Math.min(1, fr.hmax / 15);
-        const style = {
-          color:'#ff3b3b', weight:1.5, opacity:0.85,
-          fill:'#ff5a5a', fillOpacity:0.26 + 0.22*depth
-        };
-        if (!wavePoly){
-          wavePoly = L.polygon(pts, Object.assign({ interactive:false }, style)).addTo(layerFlood);
-        } else {
-          wavePoly.setLatLngs(pts);
-          wavePoly.setStyle(style);
-        }
-        if (!frontDot){
-          frontDot = L.circleMarker(sim.line[upto], {
-            radius: 6, color:'#ff1a1a', weight:2.5, opacity:0.95,
-            fillColor:'#ff5a5a', fillOpacity:0.9, interactive:false
-          }).addTo(layerFlood);
-        } else frontDot.setLatLng(sim.line[upto]);
-      }
-      $('alertBanner').innerHTML =
-        `💥 ПРОРЫВ · t+${fmtClock(fr.t)} · фронт ${fmtNum(fr.front*sim.ds/1000,1)} км` +
-        ` · глубина до ${fmtNum(fr.hmax,1)} м · Q прорана ${fmtNum(fr.qsrc,0)} м³/с` +
-        (fr.pool > 0.05 ? ` · вдхр −${fmtNum(sim.H0eff - fr.pool,1)} м` : ' · вдхр пусто');
-    }
-
-    function finishBreak(){
-      setTimeout(() => {
-        clear(layerFlood);
-        clear(layerFloodZone);
-        wavePoly = frontDot = null;
-        $('alertBanner').classList.remove('show');
-        S.damBreak = null;   /* окно «ПЛОТИНА РАЗРУШЕНА» остаётся: оно подписывает
-                                финальный охват; снимет его только выключение сценария */
-        $('details').innerHTML = detailsHTML(h);
-      }, REDUCED_MOTION ? 0 : 2600);
-    }
-
-    let fi = 0, lastRender = 0;
-    function step(tNow){
-      if (!S.damBreak) return;
-      const elapsed = (tNow - S.damBreak.start) / 1000;
-      const tSim = Math.min(sim.simT, elapsed * (sim.simT / realDur));
-      S.damBreak.progress = Math.min(1, sim.simT ? tSim / sim.simT : 1);
-      while (fi < sim.frames.length - 1 && sim.frames[fi+1].t <= tSim) fi++;
-      drawFrame(sim.frames[fi]);
-      /* волна (setLatLngs одного полигона) — каждый кадр, а render() — только
-         10 раз в секунду: он заново красит маркеры всех шести станций, и на
-         60 Гц это главный источник тормозов анимации. Финальный кадр — всегда. */
-      if (tSim >= sim.simT || tNow - lastRender > 100){ render(); lastRender = tNow; }
-      if (tSim < sim.simT) requestAnimationFrame(step);
-      else finishBreak();
-    }
-    if (REDUCED_MOTION){
-      /* просим не анимировать — показываем сразу финальный охват */
-      fi = sim.frames.length - 1;
-      drawFrame(sim.frames[fi]);
-      finishBreak();
-    } else {
-      requestAnimationFrame(step);
-    }
+    const points = footPoints();
+    const footPoly = showFloodZone(h, course, points, courseLength(sim.line.slice(0, maxK + 1)),
+      `Расчёт: ${fmtNum(sim.simT/3600,1)} ч · ${sim.physInfo}`, gen);
+    if (footPoly) S.damBreak.redrawBand = () => footPoly.setLatLngs(footPoints());
     return;
   }
 
-  /* ======== ДЕКОРАТИВНЫЙ ФОЛБЭК (нет DEM-профиля) ======== */
   const footprint = makeFloodFootprint(h, course);
   if (footprint){
-    polyAdd(layerFloodZone, footprint.pts, {
-      color:'#ff9400', weight:1.5, opacity:0.85, dash:true,
-      fill:'#ffa726', fillOpacity:0.28
-    });
+    showFloodZone(h, course, footprint.pts, courseLength(course),
+      'Приближённая оценка без профиля высот', gen);
+  }
+}
+
+function showFloodZone(h, course, points, length, info, gen){
+  const polygon = polyAdd(layerFloodZone, points, {
+    color:'#ff9400', weight:2, opacity:0.95, dash:true,
+    fill:'#ffa726', fillOpacity:0.48
+  });
+  S.damBreak = { id:h.id };
+  if (polygon){
+    const bounds = polygon.getBounds();
+    const insets = panelInsets();
+    const pad = { paddingTopLeft:[insets.left + 10, 90], paddingBottomRight:[insets.right + 10, 120] };
+    if (REDUCED_MOTION) map.fitBounds(bounds, pad);
+    else map.flyToBounds(bounds, { ...pad, duration:0.7 });
   }
 
-  const duration = Math.max(12, params.baseDuration * 1.25);
-  const gen = (S.damBreakGen = (S.damBreakGen || 0) + 1);
-  if (S.damBreakPop){ try { map.closePopup(S.damBreakPop); } catch(e){} S.damBreakPop = null; }
+  const reach = fmtNum(length/1000,1);
+  $('alertBanner').textContent = `ПРОРЫВ · расчётная зона затопления · ${reach} км вниз по руслу`;
+  $('alertBanner').classList.add('show');
+  recompute(); render();
+  $('details').innerHTML = detailsHTML(h);
   setTimeout(() => {
     if (S.damBreakGen !== gen) return;
     S.damBreakPop = openPopAt([h.lat, h.lon],
-      `<b style="color:#ff5a5a">💥 ПЛОТИНА РАЗРУШЕНА</b><br>Длина волны: <b>${fmtNum(courseLength(course)/1000,1)} км</b>`,
-      { maxWidth: 260 }, popSideForFlow(h, course));
-  }, 400);
-  S.damBreak = { id:h.id, progress:0, start:performance.now(), duration, course };
-  $('alertBanner').innerHTML = `💥 ПРОРЫВ ПЛОТИНЫ · ${params.type} волна · затопление ${fmtNum(courseLength(course)/1000,0)} км вниз по течению` + (SHOW_DECORATIVE_WAVE?'':' · волна не отрисовывается');
-  $('alertBanner').classList.add('show');
-
-  recompute(); render();
-  $('details').innerHTML = detailsHTML(h);
-
-  function step(t){
-    if (!S.damBreak) return;
-    const elapsed = (t - S.damBreak.start)/1000;
-    S.damBreak.progress = Math.min(1, elapsed / S.damBreak.duration);
-    clear(layerFlood);
-    /* декоративная волна отключена (SHOW_DECORATIVE_WAVE = false) — не рисуем полигон */
-    render();
-    if (S.damBreak.progress < 1) requestAnimationFrame(step);
-    else setTimeout(() => {
-      clear(layerFlood);
-      clear(layerFloodZone);
-      $('alertBanner').classList.remove('show');
-      S.damBreak = null;
-      $('details').innerHTML = detailsHTML(h);
-    }, 2200);
-  }
-  requestAnimationFrame(step);
+      `<b style="color:#ff5a5a">💥 ПЛОТИНА РАЗРУШЕНА</b><br>
+        Зона затопления: <b>${reach} км</b> вниз по руслу<br>
+        <span style="color:#8ba0b6;font-size:10px">${info}</span>`,
+      { maxWidth:300 }, popSideForFlow(h, course));
+  }, 500);
+  return polygon;
 }
 
 function stopDamBreak(){
