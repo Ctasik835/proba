@@ -298,3 +298,6 @@ input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:4px}
   *{animation-duration:.001ms!important;animation-iteration-count:1!important;
     transition-duration:.001ms!important;scroll-behavior:auto!important}
 }
+#toggleRunoff{padding:7px 10px;border:1px solid var(--acc);border-radius:7px;color:var(--acc);background:transparent;cursor:pointer}
+#fitStats{margin-top:10px}
+#fitStats summary,#quality summary{cursor:pointer;color:var(--acc)}

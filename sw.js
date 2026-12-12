@@ -15,6 +15,7 @@ const SHELL = [
   './rivers-data.js',
   './terrain-data.js',
   './climate-data.js',
+  './perovka-weather.js',
   './perovka-observations.js',
   './manifest.webmanifest',
   './icons/icon.svg',

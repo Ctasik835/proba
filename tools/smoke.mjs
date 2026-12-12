@@ -960,6 +960,10 @@ await wait(2000);
 click(q('#modeTabs button[data-mode="archive"]'));
 await wait(400);
 const archiveDetails = q('#details').textContent;
+check("Калибровка Перовки", q("#fitStats")?.textContent.includes("PBIAS"));
+click(q("#toggleRunoff"));
+check("Приток по погоде", q("#details").textContent.includes("Приток для ГЭС · модель стока"));
+click(q("#toggleRunoff"));
 check('архив Перовки: отдельная ось из 1827 наблюдений поста',
   q('#slider').max === '1826' && /72007/.test(archiveDetails) && /Уровень над нулём поста/.test(archiveDetails));
 check('архив Перовки: остальные станции недоступны',

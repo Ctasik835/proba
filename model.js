@@ -158,6 +158,74 @@
      ============================================================ */
   const HISTORY_START_DEFAULT = '2023-01-01';
 
+  // Суточные запасы водосбора в мм. Два линейных резервуара стока.
+  function runoff(weather, {capacity=120, meltRate=3, fast=0.35, slow=0.025, scale=1}={}){
+    let pack=0, soil=capacity/2, surface=0, groundwater=20;
+    const snow=[], moisture=[], q=[];
+    weather.t.forEach((t,i)=>{
+      const p=weather.p[i];
+      const solid=p*Math.min(1,Math.max(0,(1-t)/2));
+      pack+=solid;
+      const melt=Math.min(pack,meltRate*Math.max(0,t));
+      pack-=melt;
+      const water=p-solid+melt;
+      const quick=water*(soil/capacity)**2;
+      soil+=water-quick;
+      surface+=quick+Math.max(0,soil-capacity);
+      soil=Math.min(capacity,soil);
+      soil-=Math.min(soil,Math.max(0,t+2)*0.16*soil/capacity);
+      const drainage=soil*0.012;
+      soil-=drainage;
+      groundwater+=drainage;
+      const discharge=surface*fast+groundwater*slow;
+      surface*=1-fast;
+      groundwater*=1-slow;
+      snow.push(pack);
+      moisture.push(100*soil/capacity);
+      q.push(scale*discharge);
+    });
+    return {snow,moisture,q};
+  }
+
+  function scores(obs,sim){
+    const n=obs.length;
+    const mean=a=>a.reduce((s,v)=>s+v,0)/n;
+    const a=mean(obs), b=mean(sim);
+    const errors=sim.map((v,i)=>v-obs[i]);
+    const mse=mean(errors.map(e=>e*e));
+    const vx=mean(obs.map(v=>(v-a)**2)), vy=mean(sim.map(v=>(v-b)**2));
+    const cov=mean(obs.map((v,i)=>(v-a)*(sim[i]-b)));
+    return {MAE:mean(errors.map(Math.abs)), RMSE:Math.sqrt(mse),
+      NSE:vx ? 1-mse/vx : null, 'R²':vx*vy ? cov**2/(vx*vy) : null,
+      PBIAS:a ? 100*(b-a)/a : null};
+  }
+
+  function calibrate(weather,obs){
+    const cut=weather.time.indexOf('2011-01-01');
+    if(cut<=0 || obs.length!==weather.time.length ||
+      [weather.t,weather.p,obs].some(a=>a.length!==obs.length || !a.every(Number.isFinite)))
+      throw new Error('Неполный архив Перовки');
+    const training={t:weather.t.slice(0,cut),p:weather.p.slice(0,cut)};
+    const y=obs.slice(0,cut);
+    let params, train;
+    for(const capacity of [40,80,120,200])
+      for(const meltRate of [1,2,4,6])
+        for(const fast of [0.1,0.25,0.5,0.8])
+          for(const slow of [0.01,0.03,0.07]){
+            const candidate={capacity,meltRate,fast,slow};
+            const {q}=runoff(training,candidate);
+            // Масштаб м³/с на мм/сутки по МНК без свободного члена.
+            const scale=q.reduce((s,v,i)=>s+v*y[i],0)/q.reduce((s,v)=>s+v*v,0);
+            const fit=scores(y,q.map(v=>v*scale));
+            if(!train || fit.RMSE<train.RMSE){
+              params={...candidate,scale};
+              train=fit;
+            }
+          }
+    const result=runoff(weather,params);
+    return {...result,params,train,validation:scores(obs.slice(cut),result.q.slice(cut))};
+  }
+
   function syntheticData(h, mode, opts = {}){
     const now = Number.isFinite(opts.now) ? opts.now : Date.now();
     const startISO = opts.start || HISTORY_START_DEFAULT;
@@ -170,7 +238,7 @@
       range = dayRange(startISO, utcToISO(now - 8 * DAY_MS));
     }
 
-    const times = range, qs = [], ts = [], ps = [];
+    const times = range, ts = [], ps = [];
     const QmaxT = (h.capacityMW || 0.05) * 1e6 / (1000 * 9.81 * h.head * h.eff);
     const Qmean = 0.4 * QmaxT;
     const seed = String(h.id).split('').reduce((a, c) => a + c.charCodeAt(0), 0);
@@ -179,12 +247,10 @@
     for (const iso of times){
       const doy = dayOfYear(iso);
       const ang = (doy / 365.25) * 2 * Math.PI;
-      const spring = Math.exp(-Math.pow((doy - 130) / 45, 2));
-      const noise = 0.85 + 0.3 * Math.sin(ang * 7 + seed) + 0.15 * Math.sin(ang * 23 + seed * 2);
-      qs.push(Math.max(50, Qmean * (0.35 + 1.4 * spring) * noise));
       ts.push(5 + latF * 3 + (13 + latF * 5) * Math.sin(ang - Math.PI / 2 - 0.2) + 1.5 * Math.sin(ang * 5 + seed));
       ps.push(Math.max(0, 1.8 + 1.2 * Math.sin(ang + 1) + 0.6 * Math.sin(ang * 6 + seed)));
     }
+    const {q:qs} = runoff({t:ts,p:ps}, {scale:Qmean});
     return { hydro: { time: times, q: qs }, clim: { time: times, t: ts, p: ps } };
   }
 
@@ -207,7 +273,7 @@
     const tailBase = h.nmu - h.head;
     const n = hydro.q.length;
     const cap = h.capacityMW || 0;
-    const out = { level: [], area: [], power: [], flow: [], spill: [], head: [], lf: [], kwh: 0 };
+    const out = { eco: [], efficiency: [], loss: [], level: [], area: [], power: [], flow: [], spill: [], head: [], lf: [], kwh: 0 };
     // Климатический вход задаёт средний расход и сумму осадков за интервал.
     // Интегрируем по суткам, чтобы медленный месячный ряд не менял устойчивость схемы.
     const climateIndex = hydro.time && clim?.time ? new Map(clim.time.map((date, i) => [date, i])) : null;
@@ -234,6 +300,7 @@
       const T = clim?.t?.[ci] ?? 8;
       const rainPerDay = Math.max(0, clim?.p?.[ci] ?? 0) / days;
       const inflow = Math.max(0, hydro.q[i] || 0);
+      let eco=0, efficiency=0, loss=0;
       let power = 0, flow = 0, spill = 0, head = 0;
       for (let day = 0; day < days; day++){
         const x = Math.min(1, Math.max(1e-6, xOfV(vol)));
@@ -250,12 +317,18 @@
         const qBase = qSum / Math.min(recent.length, count);
         const qRelease = Math.max(0, qBase + (level - h.umo - targetX * dh) * area / (20 * 86400));
         const available = Math.max(0, (netVolume - minVolume) / 86400);
-        const tail = tailBase + 1.6 * Math.sqrt(Math.min(1.2, qRelease / (QmaxT + 1)));
-        const headNet = Math.max(0, (level - tail) * 0.97);
-        const qCap = QmaxT * Math.min(1.15, Math.sqrt(h.head / Math.max(5, headNet)));
-        const qTurbine = headNet > 0 ? Math.min(qRelease, qCap, available) : 0;
-        let qSpill = level >= h.nmu - 0.5
-          ? Math.max(0, Math.min(qRelease, available) - qTurbine) : 0;
+        const bypass = Math.min(available, Math.max(0, h.ecoFlow ?? 0.1 * inflow));
+        const target = Math.min(available, Math.max(bypass,qRelease));
+        const tail = tailBase + 1.6 * Math.sqrt(Math.min(1.2, target / (QmaxT + 1)));
+        const gross = Math.max(0,level-tail);
+        const qCap = QmaxT * Math.min(1.15, Math.sqrt(h.head / Math.max(0.01,gross)));
+        const qTurbine = gross > 0 ? Math.min(target-bypass,qCap) : 0;
+        const friction = Math.min(gross, (h.lossFraction ?? 0.03)*h.head*(qTurbine/(QmaxT || 1))**2);
+        const headNet = gross-friction;
+        let qSpill = level >= h.nmu - 0.5 ? target-qTurbine : bypass;
+        qSpill = Math.max(bypass,qSpill);
+        eco+=bypass;
+        loss+=friction;
         const afterRelease = netVolume - (qTurbine + qSpill) * 86400;
         qSpill += Math.max(0, (afterRelease - maxVolume) / 86400);
         vol = Math.min(afterRelease, maxVolume);
@@ -264,7 +337,9 @@
         const etaPart = 1 - 0.30 * (1 - load) ** 2;
         const ice = T < -5 ? 0.98 : 1;
         const mw = Math.min(cap, 1000 * 9.81 * qTurbine * headNet * h.eff * etaPart * ice / 1e6);
+        efficiency+=qTurbine ? h.eff*etaPart*ice : 0;
         power += mw;
+        out.kwh += mw * 24000;
         flow += qTurbine + qSpill;
         spill += qSpill;
         head += headNet;
@@ -273,7 +348,9 @@
         balance.evaporation += evaporation;
         balance.release += (qTurbine + qSpill) * 86400;
       }
-      out.kwh += power * 24000;
+      out.eco.push(eco/days);
+      out.loss.push(loss/days);
+      out.efficiency.push(efficiency/days);
       out.power.push(power / days);
       out.flow.push(flow / days);
       out.spill.push(spill / days);
@@ -681,7 +758,7 @@
     isoToUTC, utcToISO, todayISO, dayRange, dayOfYear, yearOf, daysInMonth,
     buildTimeIndex, alignIndex, normDate,
     num, fmtMW, fmtAxisPower, fmtEnergyKWh, fmtDateRu,
-    scenarioFactor, syntheticData, HISTORY_START_DEFAULT,
+    scenarioFactor, runoff, calibrate, scores, syntheticData, HISTORY_START_DEFAULT,
     simulate, damBreakView, movingAverage,
     reservoirScenario, applyReservoirScenario, SHORE_CLAMP, shoreWidthFromLevel,
     scenarioAnnualFactor, WATER_YEAR_WEIGHT,

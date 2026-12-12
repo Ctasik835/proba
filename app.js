@@ -1269,7 +1269,9 @@ async function loadPeriodInner(mode){
     const h = HPPS.find(station => station.id === 'pero');
     const archive = window.PEROVKA_OBSERVATIONS;
     const time = dayRange(archive.start, archive.end);
-    setStationSeries(h, mode, {hydro:{time, q:archive.q}, clim:null}, 'archive');
+    const clim = window.PEROVKA_WEATHER;
+    calibration ??= window.GES.calibrate(clim,archive.q);
+    setStationSeries(h, mode, {hydro:{time, q:useRunoff ? calibration.q : archive.q}, clim}, 'archive');
     HPPS.forEach(station => hppRowSet(station.id, station === h ? 'api' : '', capLabel(station)));
     syncAxis(mode);
     recompute();
@@ -2080,6 +2082,17 @@ function buildUI(){
 
   $('slider').oninput = e => { S.idx = +e.target.value; render(); };
   /* отпускание бегунка — карточка догоняет дату без всякого троттлинга */
+  $('details').addEventListener('click', event=>{
+    if(event.target.id!=='toggleRunoff' || S.mode!=='archive') return;
+    useRunoff=!useRunoff;
+    const c=S.cache.archive.pero;
+    S.cache.archive.pero={...c, hydro:{...c.hydro,q:useRunoff ? calibration.q : window.PEROVKA_OBSERVATIONS.q}};
+    recompute();
+    S.lastChartUpdate=-Infinity;
+    render();
+    scheduleCard(true);
+    $('details').querySelector('#toggleRunoff')?.focus({preventScroll:true});
+  });
   $('slider').onchange = () => scheduleCard(true);
   $('playBtn').onclick = togglePlay;
 
@@ -2226,8 +2239,8 @@ function buildUI(){
         b.classList.toggle('active', on);
         b.setAttribute('aria-selected', on ? 'true' : 'false');
       });
-      S.mode = btn.dataset.mode;
       stopDamBreak(); stopRelease();
+      S.mode = btn.dataset.mode;
       S.scenario = 'normal';
       document.querySelectorAll('.scenBtn').forEach(b => {
         const on = b.dataset.scen === 'normal';
@@ -2454,30 +2467,75 @@ function comparisonHTML(h, result, i){
   </section>`;
 }
 
+let calibration, useRunoff=false;
+function archiveCard(i){
+  const {q,train,validation,snow,moisture,params}=calibration;
+  const observed=window.PEROVKA_OBSERVATIONS.q;
+  const weather=window.PEROVKA_WEATHER;
+  const first=Math.max(0,i-45), end=Math.min(q.length,i+46);
+  const max=Math.max(0.01,...observed.slice(first,end),...q.slice(first,end));
+  const points=a=>a.slice(first,end).map((v,k)=>
+    (300*k/(end-first-1)).toFixed(1)+','+(85-80*v/max).toFixed(1)).join(' ');
+  const metric=v=>v==null?'—':fmtNum(v,3);
+  return `<section class="scenario-deltas">
+    <h4>Сток Перовки · м³/с</h4>
+    <div><span style="color:#31c9ff">Пост ${fmtNum(observed[i],2)}</span> ·
+    <span style="color:#ffb02e">Модель ${fmtNum(q[i],2)}</span></div>
+    <svg viewBox="0 0 300 90" role="img" aria-label="Суточный расход от нуля до ${fmtNum(max,2)} м³/с" width="100%" fill="none" stroke-width="1.6">
+      <path d="M${300*(i-first)/(end-first-1)} 0v85M0 85h300" stroke="#75859a" stroke-width="1"/>
+      <polyline stroke="#31c9ff" points="${points(observed)}"/>
+      <polyline stroke="#ffb02e" points="${points(q)}"/>
+    </svg>
+    <div class="kv"><span>${fmtDateRu(weather.time[first])}</span><span>${fmtDateRu(weather.time[end-1])}</span></div>
+    <p>Снег (водный эквивалент) ${fmtNum(snow[i],1)} мм · заполнение почвы ${fmtNum(moisture[i],0)}%</p>
+    <p>Приток для ГЭС · ${useRunoff?'модель стока':'пост 72007'}</p>
+    <button type="button" id="toggleRunoff">Использовать ${useRunoff?'наблюдения':'расчётный приток'}</button>
+    <details id="fitStats"${$('details').querySelector('#fitStats')?.open?' open':''}><summary>Калибровка и проверка</summary>
+    <p>Суточный сток без сценарных поправок. Слева подбор за 2008–2010, справа проверка за 2011–2012.</p>
+    ${Object.keys(train).map(k=>`<div class="kv"><span>${k}${k==='PBIAS'?' (%)':k.endsWith('E')&&k!=='NSE'?' (м³/с)':''}</span><span>${metric(train[k])} / ${metric(validation[k])}</span></div>`).join('')}
+    <p>Положительный PBIAS означает завышение. Проверен расход на посту. Фактическая выработка неизвестна.</p>
+    <p>Ёмкость почвы ${params.capacity} мм, таяние ${params.meltRate} мм/(°C·сут), доли быстрого и медленного оттока за сутки ${params.fast} и ${params.slow}, масштаб ${metric(params.scale)} (м³/с)/(мм/сут).</p>
+    </details></section>`;
+}
+
 const sensitivityCache = new WeakMap();
 
 function sensitivityHTML(h, i){
   const scenario = S.scenario;
-  if (h.id === 'pero' || !['normal', 'flood', 'drought'].includes(scenario)) return '';
+  if (!['normal', 'flood', 'drought'].includes(scenario)) return '';
   const data = S.cache[S.mode]?.[h.id];
   if (!data) return '';
   let cache = sensitivityCache.get(data);
   if (!cache){ cache = {}; sensitivityCache.set(data, cache); }
-  const cases = cache[scenario] ??= [-1, 0, 1].map(direction => {
-    const usefulVolume = h.usefulVolume * (1 + direction * 0.2);
-    const station = {...h, head:h.head * (1 + direction * 0.1), usefulVolume,
+  const cases = cache[scenario] ??= [[0,0,0],[-1,-1,-1],[1,1,1],[-1,0,0],[1,0,0],[0,-1,0],[0,1,0],[0,0,-1],[0,0,1]].map(([water,pressure,storage]) => {
+    const usefulVolume = h.usefulVolume * (1 + storage * 0.2);
+    const station = {...h, head:h.head * (1 + pressure * 0.1), usefulVolume,
       totalVolume:h.totalVolume - h.usefulVolume + usefulVolume};
     const q = data.hydro.q.map((value, k) =>
-      (value || 0) * (1 + direction * 0.2) * scenarioFactor(h, data.hydro.time[k], scenario));
+      (value || 0) * (1 + water * 0.2) * scenarioFactor(h, data.hydro.time[k], scenario));
     const result = simulate(station, {...data.hydro, q}, data.clim);
     return applyReservoirScenario(result, station, data.hydro.time, scenario);
   });
   const metrics = [['Уровень', 'level', 'м'], ['Расход через створ', 'flow', 'м³/с']];
   if (!h.notHPP) metrics.push(['Мощность', 'power', 'МВт']);
-  return `<details class="scenario-deltas"${$('details').querySelector('details.scenario-deltas[open]') ? ' open' : ''}><summary>Диапазон по допущениям</summary>
+  const impacts = ['Приток ±20%', 'Напор ±10%', 'Полезный объём ±20%'].map((name,k)=>{
+    const changes=cases.slice(3+2*k,5+2*k).map(c=>c.kwh-cases[0].kwh);
+    return {name,changes,impact:Math.max(...changes.map(Math.abs))};
+  }).sort((a,b)=>b.impact-a.impact);
+  return `<details id="quality" class="scenario-deltas"${$('details').querySelector('#quality')?.open?' open':''}><summary>Достоверность и чувствительность</summary>
+    <p>${S.mode==='archive' ? 'Пост 72007 · измеренный расход и уровень. Погода · реанализ Open-Meteo.' :
+    data.meta?.latitude!=null ? 'Open-Meteo · модельный расход в ячейке сетки, без проверки на посту.' :
+    data.hydro.stepDays ? 'CMIP6 · месячные осадки, условная температура 8 °C и оценочный расход.' :
+    'Синтетическая погода и сток · без измерений.'} Напор и объёмы взяты из описания станции, их точность не проверена. Уровень водоёма рассчитан моделью.</p>
+    ${h.notHPP?'':`<p>Допущения по ГЭС · КПД до ${fmtNum(h.eff*100,0)}% с поправкой на нагрузку, потери напора 3% при номинальном расходе, обход турбины до 10% притока для экологического пропуска. Нормативы не подтверждены.</p>
+    <p>За выбранный шаг · КПД ${fmtNum(S.results[h.id].efficiency[i]*100,1)}%, потери ${fmtNum(S.results[h.id].loss[i],3)} м, экопропуск ${fmtNum(S.results[h.id].eco[i],3)} м³/с.</p>
+    <h4>Влияние на выработку за период</h4>
+    <p>Изменение в кВт·ч при снижении / повышении одного параметра, по убыванию максимального эффекта.</p>
+    ${impacts.map(x=>`<div class="kv"><span>${x.name}</span><span>${x.changes.map(v=>fmtNum(v,1)).join(' / ')}</span></div>`).join('')}`}
+    <h4>Диапазон по допущениям</h4>
     <p>Три варианта: базовый, пониженный и повышенный. Приток и полезный объём изменены на ±20%, напор на ±10%. Это чувствительность на выбранную дату.</p>
     ${metrics.map(([label, key, unit]) => {
-      const values = cases.map(result => result[key][i]);
+      const values = cases.slice(0,3).map(result => result[key][i]);
       return `<div class="kv"><span>${label}</span><span>${fmtNum(Math.min(...values), 3)}–${fmtNum(Math.max(...values), 3)} ${unit}</span></div>`;
     }).join('')}
   </details>`;
@@ -2544,7 +2602,7 @@ function detailsHTML(h){
      видно глазами — молча приписывать ряду статус «расход реки» нельзя. */
   const meta = (S.cache[S.mode]?.[h.id] || {}).meta;
   const prov = S.mode === 'archive'
-    ? 'Расход поста подан на вход модели без пересчёта между створами. Уровень поста указан над его нулём. Для водного баланса приняты 0 мм осадков и 8 °C.'
+    ? 'Пост 72007 · без пересчёта между створами. Температура и осадки — архив Open-Meteo (CC BY 4.0), одна ячейка, сутки UTC.'
     : meta && meta.latitude != null
     ? `ряд: Open-Meteo flood${meta.model ? ' ('+meta.model+')' : ''}, ячейка сетки ${fmtNum(meta.latitude,3)}, ${fmtNum(meta.longitude,3)}${meta.grid_code ? ' · ' + meta.grid_code + '°' : ''}`
     : (S.mode === 'climate' ? 'ряд: ' + ((meta && meta.model) || 'CMIP6 ens-mean SSP5-8.5') + ', шаг — месяц'
@@ -2568,6 +2626,7 @@ function detailsHTML(h){
   <div class="kv ${overtop?'danger':''}"><span>Текущий уровень</span><span>${fmtNum(r.level[i],2)} м</span></div>
   ${S.mode === 'archive' ? `<div class="kv"><span>Расход на посту</span><span>${fmtNum(window.PEROVKA_OBSERVATIONS.q[i],2)} м³/с</span></div>
   <div class="kv"><span>Уровень над нулём поста</span><span>${fmtNum(window.PEROVKA_OBSERVATIONS.stageCm[i],0)} см</span></div>` : ''}
+  ${S.mode==='archive'?archiveCard(i):''}
   ${waterRows}
   ${comparisonHTML(h, r, i)}
   ${sensitivityHTML(h, i)}

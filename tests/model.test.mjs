@@ -568,3 +568,38 @@ test('applyReservoirScenario в «норме» двигает берег, не �
   assert.ok(Math.abs(fl.level[0] - 17.5) > 1e-9 || fl.level[0] === 17.5, 'паводок не сдвинул отметку');
   assert.ok(fl.level[0] <= PERO.nmu + 1e-9, 'отметка выше НПУ не вылезает');
 });
+
+test('снег копится в мороз и тает при потеплении, почва ограничена ёмкостью', () => {
+  const r=GES.runoff({t:[-5,0,2,20],p:[10,0,0,300]});
+  assert.deepEqual(r.snow,[10,10,4,0]);
+  assert.ok(r.moisture.every(x=>x>=0 && x<=100));
+  assert.ok(r.q[3]>r.q[2]);
+});
+
+test('проверочные расходы Перовки не участвуют в подборе параметров', async () => {
+  const {runInNewContext}=await import('node:vm');
+  const window={};
+  for(const name of ['observations','weather']){
+    runInNewContext(fs.readFileSync(path.join(ROOT,'perovka-'+name+'.js'),'utf8'),{window});
+  }
+  const w=window.PEROVKA_WEATHER, a=window.PEROVKA_OBSERVATIONS;
+  assert.deepEqual([...w.time],GES.dayRange(a.start,a.end));
+  const result=GES.calibrate(w,a.q);
+  const changed=GES.calibrate(w,a.q.map((v,i)=>i>=1096?v+10:v));
+  assert.deepEqual(changed.params,result.params);
+  assert.deepEqual(changed.q,result.q);
+  assert.notEqual(changed.validation.MAE,result.validation.MAE);
+  assert.ok(Math.abs(result.validation.NSE-0.50821)<1e-5);
+});
+
+test('экопропуск учтён один раз, потери растут с расходом', () => {
+  const run=q=>GES.simulate(HPP,{q:[q]},null);
+  const low=run(0.5), high=run(2);
+  assert.equal(low.eco[0],0.05);
+  assert.ok(high.loss[0]>low.loss[0]);
+  assert.ok(high.efficiency[0]>low.efficiency[0]);
+  assert.ok(Math.abs(high.balance.residual)<1e-6);
+  const bypass=GES.simulate({...HPP,ecoFlow:1},{q:[0.5]},null);
+  assert.equal(bypass.power[0],0);
+  assert.equal(bypass.flow[0],bypass.eco[0]);
+});
